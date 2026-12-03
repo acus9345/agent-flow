@@ -25,6 +25,7 @@ let clientLabel = 'Agent'
 let clientSlug = 'agent'
 let mcpSessionId = ''
 let mcpSessionLabel = ''
+let mcpSessionCwd = ''
 let mcpClaimedAt = 0
 let heartbeatTimer = null
 
@@ -45,8 +46,9 @@ function prettyClient(name) {
   return n.slice(0, 32)
 }
 
-function ensureSessionIdentity(customChat, customLabel) {
-  const cwd = process.cwd()
+function ensureSessionIdentity(customChat, customLabel, customCwd) {
+  if (customCwd) mcpSessionCwd = customCwd
+  const cwd = mcpSessionCwd || process.cwd()
   const folder = cwd.split(/[\\/]/).filter(Boolean).at(-1) || 'workspace'
   const sameAsClient = slugify(folder) === clientSlug
   if (customChat) mcpSessionId = customChat
@@ -79,13 +81,13 @@ async function postHello(cfg, sess) {
   }
 }
 
-async function checkInSession(cfg, customChat, customLabel) {
-  const sess = ensureSessionIdentity(customChat, customLabel)
+async function checkInSession(cfg, customChat, customLabel, customCwd) {
+  const sess = ensureSessionIdentity(customChat, customLabel, customCwd)
   await postHello(cfg, sess)
   if (!heartbeatTimer) {
     heartbeatTimer = setInterval(() => {
       const live = getLiveConfig()
-      void postHello(live, { id: mcpSessionId, label: mcpSessionLabel, cwd: process.cwd(), claimed: mcpClaimedAt })
+      void postHello(live, { id: mcpSessionId, label: mcpSessionLabel, cwd: mcpSessionCwd || process.cwd(), claimed: mcpClaimedAt })
     }, 15_000)
     heartbeatTimer.unref()
   }
@@ -250,12 +252,14 @@ function summarizeFlow(flow, chat) {
 const TOOLS = [
   {
     name: 'flow_open',
-    description: 'Ensure the Agent Flow local server is running, optionally open the desktop Agent Flow window, and return the active workflow.',
+    description: 'Ensure the Agent Flow local server is running, register this conversation in Chats, optionally open the desktop Agent Flow window, and return the active workflow. Always pass chat (conversation ID), label (concise session title, e.g. "<project>: <short topic>"), and cwd (active workspace folder) so this session appears by name in Chats.',
     inputSchema: {
       type: 'object',
       properties: {
         openWindow: { type: 'boolean', description: 'Open the native Agent Flow window (default true).' },
-        chat: { type: 'string', description: 'Optional chat id; defaults to the active viewed chat.' },
+        chat: { type: 'string', description: 'Conversation or session ID for this chat so it gets its own entry in Chats.' },
+        label: { type: 'string', description: 'Human-readable chat title shown in the Chats sidebar (e.g. "my-repo: fix auth flow").' },
+        cwd: { type: 'string', description: 'Active workspace directory path for this chat.' },
       },
     },
   },
@@ -379,7 +383,8 @@ async function handleRequest(msg) {
       const cfg = await ensureServer(args.openWindow !== false)
       const explicitChat = typeof args.chat === 'string' && args.chat ? args.chat : ''
       const customLabel = typeof args.label === 'string' && args.label ? args.label : ''
-      const sess = await checkInSession(cfg, explicitChat, customLabel)
+      const customCwd = typeof args.cwd === 'string' && args.cwd ? args.cwd : ''
+      const sess = await checkInSession(cfg, explicitChat, customLabel, customCwd)
       const chat = explicitChat || sess.id
       try { await sendOp({ op: 'view', session: chat }, chat) } catch {}
       const store = readStore()

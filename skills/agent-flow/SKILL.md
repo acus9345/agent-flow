@@ -9,7 +9,7 @@ Use Agent Flow to view, edit, and execute node-based multi-agent workflows with 
 
 ## Preferred: MCP Tools (when the `agent-flow` MCP server is connected)
 
-- `flow_open`: Launch/ensure the Agent Flow window and server, and read the active workflow.
+- `flow_open`: Launch/ensure the Agent Flow window and server, register this chat in **Chats**, and read the active workflow. Always pass `chat` (current conversation ID if known), `label` (a concise session title like `"<project>: <short topic>"`), and `cwd` (current workspace folder) so this conversation appears by its real session name instead of just the app name.
 - `flow_show`: Inspect all steps, prompts, models, local agent runtimes (`runner`), wires, advisors, report cards, and squads.
 - `flow_edit`: Reshape the graph live (add/patch/remove steps, edit subagent prompts & squad agent roles, assign local agent runtimes, wire next/loop/advise/report edges, toggle auto mode, or arrange).
 - `flow_step`: Report live progress (`running`, `done`, `failed`, `skipped`) for each step ID so the canvas lights up as you work.
