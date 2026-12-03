@@ -47,7 +47,7 @@ if (TOKEN.length < 16) {
 let state = null
 let lastPush = Date.now()
 // The sessions whose mods check in, by session id, and the runs held for each.
-const SESSION_GONE_MS = 8_000
+const SESSION_GONE_MS = 30_000
 const sessions = new Map()
 const inbox = new Map()
 
@@ -140,6 +140,10 @@ async function handle(req, res, port) {
     clients.add(res)
     req.on('close', () => clients.delete(res))
     return
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/health') {
+    return send(res, 200, JSON.stringify({ ok: true, standalone: false }), 'application/json; charset=utf-8')
   }
 
   if (req.method === 'GET' && url.pathname === '/api/state') {

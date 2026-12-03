@@ -34,7 +34,7 @@ const SAME_PORT_RETRIES: u32 = 15;
 const SAME_PORT_WAIT: Duration = Duration::from_millis(200);
 // The mod pushes its state at least every 30 s; past this the session is gone.
 const IDLE_EXIT: Duration = Duration::from_secs(120);
-const SESSION_GONE_MS: u64 = 8_000;
+const SESSION_GONE_MS: u64 = 30_000;
 const OP_WAIT: Duration = Duration::from_millis(600);
 const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
@@ -297,6 +297,9 @@ impl Server {
                     }
                 }
                 shared.clients.push(stream);
+            }
+            ("GET", "/api/health") => {
+                send_json(&mut stream, &json!({ "ok": true, "standalone": false }));
             }
             ("GET", "/api/state") => {
                 if !self.token_ok(header_token.or(query_token.as_deref())) {

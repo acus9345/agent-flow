@@ -79,7 +79,7 @@ function readLiveConfig(store) {
     try {
       const live = JSON.parse(readFileSync(liveFile, 'utf8'))
       if (typeof live.port === 'number') port = live.port
-      if (!token && typeof live.token === 'string') token = live.token
+      if (typeof live.token === 'string' && live.token.length >= 16) token = live.token
     } catch {}
   }
   return { port, token }
@@ -110,7 +110,7 @@ let chat = ''
 async function isServerAlive(port) {
   try {
     const res = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(800) })
-    return res.ok
+    return res.status < 500
   } catch {
     return false
   }

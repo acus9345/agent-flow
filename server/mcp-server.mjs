@@ -81,14 +81,24 @@ async function postHello(cfg, sess) {
   }
 }
 
+let missedHellos = 0
+
 async function checkInSession(cfg, customChat, customLabel, customCwd) {
   const sess = ensureSessionIdentity(customChat, customLabel, customCwd)
-  await postHello(cfg, sess)
+  if (await postHello(cfg, sess)) missedHellos = 0
   if (!heartbeatTimer) {
-    heartbeatTimer = setInterval(() => {
+    heartbeatTimer = setInterval(async () => {
+      if (!mcpSessionId) return
       const live = getLiveConfig()
-      void postHello(live, { id: mcpSessionId, label: mcpSessionLabel, cwd: mcpSessionCwd || process.cwd(), claimed: mcpClaimedAt })
-    }, 15_000)
+      const ok = await postHello(live, { id: mcpSessionId, label: mcpSessionLabel, cwd: mcpSessionCwd || process.cwd(), claimed: mcpClaimedAt })
+      if (ok) {
+        missedHellos = 0
+      } else if (mcpClaimedAt > 0 && ++missedHellos >= 2) {
+        missedHellos = 0
+        const nextCfg = await ensureServer(false).catch(() => null)
+        if (nextCfg) await postHello(nextCfg, { id: mcpSessionId, label: mcpSessionLabel, cwd: mcpSessionCwd || process.cwd(), claimed: mcpClaimedAt })
+      }
+    }, 3_000)
     heartbeatTimer.unref()
   }
   return sess
@@ -125,7 +135,7 @@ function getLiveConfig() {
     try {
       const j = JSON.parse(readFileSync(live, 'utf8'))
       if (typeof j.port === 'number') port = j.port
-      if (!token && typeof j.token === 'string') token = j.token
+      if (typeof j.token === 'string' && j.token.length >= 16) token = j.token
     } catch {}
   }
   return { port, token }
@@ -148,7 +158,7 @@ function flowOf(store, chat) {
 async function isAlive(port) {
   try {
     const res = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(700) })
-    return res.ok
+    return res.status < 500
   } catch {
     return false
   }

@@ -108,7 +108,7 @@ if (store['editor-token'] !== token || store['editor-port'] !== PORT) {
 
 function writeLiveJson(port, tok) {
   try {
-    writeFileSync(join(HERE, 'live.json'), JSON.stringify({ port, token: tok, standalone: true }, null, 2), 'utf8')
+    writeFileSync(join(HERE, 'live.json'), JSON.stringify({ pid: process.pid, port, token: tok, standalone: true }, null, 2), 'utf8')
   } catch {}
 }
 
@@ -308,7 +308,7 @@ function launchWindow(url) {
 async function isAlive(port) {
   try {
     const res = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(700) })
-    return res.ok
+    return res.status < 500
   } catch {
     return false
   }
@@ -379,12 +379,18 @@ const server = createServer((req, res) => {
         liveSessions.set(id, s)
         broadcast()
         res.writeHead(200, { 'content-type': 'application/json' })
-        res.end(JSON.stringify({ ok: true, runs: [], version: 16 }))
+        res.end(JSON.stringify({ ok: true, runs: [], version: 0 }))
       } catch {
         res.writeHead(400)
         res.end('bad json')
       }
     })
+    return
+  }
+  if (u.pathname === '/api/quit' && req.method === 'POST') {
+    res.writeHead(204)
+    res.end()
+    setTimeout(() => process.exit(0), 50)
     return
   }
   if (u.pathname === '/api/op' && req.method === 'POST') {
