@@ -1557,16 +1557,25 @@ const mcpApp = (() => {
     callTool(name, args = {}) {
       return this.sendRequest('tools/call', { name, arguments: args })
     },
+    sendMessage(text) {
+      return this.sendRequest('ui/message', {
+        role: 'user',
+        content: [{ type: 'text', text: String(text || '') }],
+      })
+    },
     readResource(uri) {
       return this.sendRequest('resources/read', { uri })
     },
   }
 })()
 
+let mcpHostCanMessage = false
+let mcpPollInboxInFlight = false
+
 function applyMcpSizing(mode) {
   if (!inMcpApp) return
   if (mode) displayMode = mode
-  const isFull = displayMode === 'fullscreen'
+  const isFull = displayMode === 'fullscreen' || window.innerHeight > 450
   const h = isFull ? '100vh' : INLINE_HEIGHT + 'px'
   document.documentElement.style.height = h
   document.body.style.height = h
@@ -1576,6 +1585,19 @@ function applyMcpSizing(mode) {
     mcpApp.sendNotification('ui/notifications/size-changed', { width: w, height: INLINE_HEIGHT })
   }
   setTimeout(() => (camTouched ? applyCam() : fit()), 20)
+}
+
+function extractMcpPayload(res) {
+  if (!res || typeof res !== 'object') return null
+  if (res.structuredContent && typeof res.structuredContent === 'object') return res.structuredContent
+  if (Array.isArray(res.content)) {
+    for (const block of res.content) {
+      if (block && block.type === 'text' && typeof block.text === 'string') {
+        try { return JSON.parse(block.text) } catch {}
+      }
+    }
+  }
+  return null
 }
 
 function extractMcpState(res) {
@@ -1615,12 +1637,16 @@ function send(op) {
   if (inMcpApp) {
     const rev = sentRev
     return mcpApp
-      .callTool('agent_flow_op', { op, rev })
+      .callTool('flow_app_op', { op, rev })
+      .catch(() => mcpApp.callTool('agent_flow_op', { op, rev }))
       .catch(() => mcpApp.readResource('ui://agent-flow/op?d=' + encodeURIComponent(JSON.stringify({ op, rev }))))
       .then(res => {
         banner('')
         const st = extractMcpState(res)
         if (st) onState(st)
+        if (mcpHostCanMessage && op && (op.op === 'run' || op.op === 'say')) {
+          setTimeout(pollMcpInbox, 180)
+        }
       })
       .catch(err => banner("Can't reach the chat: " + (err && err.message ? err.message : String(err))))
   }
@@ -1631,10 +1657,31 @@ function send(op) {
   }).catch(() => banner("Can't reach the chat. Check that it is still open."))
 }
 
+async function pollMcpInbox() {
+  if (!inMcpApp || !mcpHostCanMessage || mcpPollInboxInFlight) return
+  mcpPollInboxInFlight = true
+  try {
+    const res = await mcpApp.callTool('flow_app_poll', { chat: (S && S.viewing) || '' })
+    const payload = extractMcpPayload(res)
+    const runs = payload && Array.isArray(payload.runs) ? payload.runs : []
+    if (runs.length) {
+      const combined = runs
+        .map(r => (typeof r?.text === 'string' && r.text.trim() ? r.text.trim() : typeof r?.task === 'string' ? r.task.trim() : ''))
+        .filter(Boolean)
+        .join('\n\n---\n\n')
+      if (combined) {
+        await mcpApp.sendMessage(combined)
+      }
+    }
+  } catch {}
+  mcpPollInboxInFlight = false
+}
+
 async function pollMcpState() {
   try {
     const res = await mcpApp
-      .callTool('agent_flow_state', {})
+      .callTool('flow_app_state', {})
+      .catch(() => mcpApp.callTool('agent_flow_state', {}))
       .catch(() => mcpApp.readResource('ui://agent-flow/state'))
     const st = extractMcpState(res)
     if (st) {
@@ -1660,15 +1707,18 @@ function connect() {
     mcpApp
       .initialize()
       .then(init => {
+        mcpHostCanMessage = Boolean(init && init.hostCapabilities && init.hostCapabilities.message)
         if (init && init.hostContext && init.hostContext.displayMode) {
           applyMcpSizing(init.hostContext.displayMode)
         } else {
           applyMcpSizing('inline')
         }
+        if (mcpHostCanMessage) void pollMcpInbox()
         return pollMcpState()
       })
       .catch(() => {})
     setInterval(pollMcpState, 1500)
+    setInterval(pollMcpInbox, 1200)
     return
   }
   if (!token) { banner('No access token. Open the editor with /agent-flow.'); return }
@@ -3649,8 +3699,9 @@ function renderChats() {
   shownChat = v
   const curSess = ((S && S.sessions) || []).find(x => x.id === v)
   const extHost = isExternalSession(v)
-  el('task').placeholder = curSess && curSess.hookControlled
-    ? `Queue task for this Antigravity chat (delivers via hook on next turn)`
+  const instantBridge = Boolean((curSess && curSess.uiBridge) || (inMcpApp && mcpHostCanMessage))
+  el('task').placeholder = curSess && curSess.hookControlled && !instantBridge
+    ? `Queue task (open Antigravity Agent Flow side pane for instant run, else delivers on next turn)`
     : extHost
       ? `Separate headless ${curSess.model} CLI run (type in ${curSess.model} directly to use that chat's history)`
       : 'Task, e.g. add a --verbose flag'
@@ -3810,10 +3861,12 @@ let fetchedCatalogModels = []
 let modelsFetchInFlight = false
 let modelsFetchDone = false
 function fetchCatalogModels(refresh = false) {
-  if (!token || modelsFetchInFlight) return
+  if ((!token && !inMcpApp) || modelsFetchInFlight) return
   modelsFetchInFlight = true
-  fetch('/api/models?' + (refresh ? 'refresh=1&' : '') + 't=' + encodeURIComponent(token))
-    .then(r => (r.ok ? r.json() : null))
+  const req = inMcpApp
+    ? mcpApp.callTool('flow_app_models', { refresh }).then(extractMcpPayload)
+    : fetch('/api/models?' + (refresh ? 'refresh=1&' : '') + 't=' + encodeURIComponent(token)).then(r => (r.ok ? r.json() : null))
+  req
     .then(j => {
       if (j && Array.isArray(j.models)) {
         fetchedCatalogModels = j.models
@@ -3827,7 +3880,7 @@ function fetchCatalogModels(refresh = false) {
 }
 const catalogModels = () => {
   if (S && Array.isArray(S.catalogModels) && S.catalogModels.length) return S.catalogModels
-  if (!modelsFetchDone && !modelsFetchInFlight && token) fetchCatalogModels(false)
+  if (!modelsFetchDone && !modelsFetchInFlight && (token || inMcpApp)) fetchCatalogModels(false)
   return fetchedCatalogModels
 }
 const modelKeyOf = (runner, value) => `${runner}:${value}`

@@ -48,6 +48,7 @@ struct Session {
     cwd: String,
     transcript_path: String,
     hook_controlled: bool,
+    ui_bridge_seen: u64,
     active: f64,
     /// When /agent-flow was last typed in that chat: the editor switches to it.
     claimed: f64,
@@ -427,6 +428,7 @@ impl Server {
                 "active": s.active,
                 "claimed": s.claimed,
                 "hookControlled": s.hook_controlled,
+                "uiBridge": s.ui_bridge_seen > 0 && now.saturating_sub(s.ui_bridge_seen) <= 8_000,
             }))
             .collect()
     }
@@ -580,7 +582,9 @@ impl Server {
                 let mut shared = self.shared.lock().unwrap();
                 let prev_tp = shared.sessions.get(&id).map(|s| s.transcript_path.clone()).unwrap_or_default();
                 let prev_hc = shared.sessions.get(&id).map(|s| s.hook_controlled).unwrap_or(false);
+                let prev_ub = shared.sessions.get(&id).map(|s| s.ui_bridge_seen).unwrap_or(0);
                 let given_tp = text(body.get("transcriptPath"), 500);
+                let ts_now = now_ms();
                 let now = Session {
                     id: id.clone(),
                     label: text(body.get("label"), 160),
@@ -588,9 +592,10 @@ impl Server {
                     cwd: text(body.get("cwd"), 400),
                     transcript_path: if given_tp.is_empty() { prev_tp } else { given_tp },
                     hook_controlled: body.get("hookControlled") == Some(&Value::Bool(true)) || prev_hc,
+                    ui_bridge_seen: if body.get("uiBridge") == Some(&Value::Bool(true)) { ts_now } else { prev_ub },
                     active: body.get("active").and_then(Value::as_f64).unwrap_or(0.0),
                     claimed: body.get("claimed").and_then(Value::as_f64).unwrap_or(0.0),
-                    seen: now_ms(),
+                    seen: ts_now,
                 };
                 let changed = match shared.sessions.get(&id) {
                     Some(b) => {

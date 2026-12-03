@@ -128,8 +128,13 @@ function prettyModel(raw) {
 
 function cleanUserInput(raw) {
   let t = String(raw || '')
-  const reqMatch = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i.exec(t)
-  if (reqMatch) t = reqMatch[1]
+  const taskMatch = /<task>\s*([\s\S]*?)\s*<\/task>/i.exec(t)
+  if (taskMatch && /^Run my agent workflow\b/i.test(t.replace(/<USER_REQUEST>\s*/i, '').trim())) {
+    t = taskMatch[1]
+  } else {
+    const reqMatch = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i.exec(t)
+    if (reqMatch) t = reqMatch[1]
+  }
   t = t
     .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, '')
     .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?<\/USER_SETTINGS_CHANGE>/gi, '')

@@ -420,12 +420,62 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        openWindow: { type: 'boolean', description: 'Open the native Agent Flow window (default true).' },
+        openWindow: { type: 'boolean', description: 'Open the standalone desktop Agent Flow window (default false in side pane, true if explicitly requested).' },
         chat: { type: 'string', description: 'Conversation or session ID for this chat so it gets its own entry in Chats.' },
         label: { type: 'string', description: 'Human-readable chat title shown in the Chats sidebar (e.g. "my-repo: fix auth flow").' },
         cwd: { type: 'string', description: 'Active workspace directory path for this chat.' },
       },
     },
+    _meta: {
+      ui: { resourceUri: RESOURCE_URI },
+      'com.google.antigravity/ui': {
+        entrypoints: [
+          { type: 'aux_pane', title: 'Agent Flow' },
+          { type: 'global', title: 'Agent Flow' },
+        ],
+      },
+    },
+  },
+  {
+    name: 'flow_app_state',
+    description: 'App-only: fetch current Agent Flow editor state.',
+    inputSchema: { type: 'object', properties: {} },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'flow_app_op',
+    description: 'App-only: send an editor operation to the local Agent Flow server.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        op: { type: 'object' },
+        rev: { type: 'number' },
+      },
+      required: ['op'],
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'flow_app_poll',
+    description: 'App-only: drain queued Agent Flow runs/messages for the active Antigravity conversation so the side pane can submit them via ui/message.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        chat: { type: 'string' },
+      },
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'flow_app_models',
+    description: 'App-only: fetch discovered local models from the Agent Flow server.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        refresh: { type: 'boolean' },
+      },
+    },
+    _meta: { ui: { visibility: ['app'] } },
   },
   {
     name: 'flow_show',
@@ -526,7 +576,13 @@ async function handleRequest(msg) {
   if (method === 'resources/list') {
     return respond(id, {
       resources: [
-        { uri: RESOURCE_URI, name: 'Agent Flow Node Editor', description: 'Interactive node editor for Agent Flow', mimeType: MIME_TYPE },
+        {
+          uri: RESOURCE_URI,
+          name: 'Agent Flow Node Editor',
+          description: 'Interactive node editor for Agent Flow',
+          mimeType: MIME_TYPE,
+          _meta: { ui: { prefersBorder: false } },
+        },
       ],
     })
   }
@@ -536,7 +592,16 @@ async function handleRequest(msg) {
     const uri = String(params?.uri ?? '')
     if (uri === RESOURCE_URI || uri.startsWith('ui://agent-flow/editor.html')) {
       const html = readFileSync(join(HERE, 'editor.html'), 'utf8')
-      return respond(id, { contents: [{ uri: RESOURCE_URI, mimeType: MIME_TYPE, text: html }] })
+      return respond(id, {
+        contents: [
+          {
+            uri: RESOURCE_URI,
+            mimeType: MIME_TYPE,
+            text: html,
+            _meta: { ui: { prefersBorder: false } },
+          },
+        ],
+      })
     }
     return respondError(id, -32602, `Unknown resource URI: ${uri}`)
   }
@@ -545,18 +610,127 @@ async function handleRequest(msg) {
     const name = params?.name
     const args = params?.arguments ?? {}
 
+    if (name === 'flow_app_state') {
+      const cfg = await ensureServer(false)
+      if (!cfg?.token) return respond(id, { isError: true, content: [{ type: 'text', text: 'No server token' }] })
+      try {
+        const res = await fetch(`http://127.0.0.1:${cfg.port}/api/state`, {
+          headers: { 'x-flow-token': cfg.token },
+          signal: AbortSignal.timeout(3000),
+        })
+        const data = await res.json().catch(() => null)
+        const state = data && 'state' in data ? data.state : data
+        return respond(id, {
+          content: [{ type: 'text', text: JSON.stringify({ ok: true, state }) }],
+          structuredContent: { ok: true, state },
+        })
+      } catch (err) {
+        return respond(id, { isError: true, content: [{ type: 'text', text: String(err) }] })
+      }
+    }
+
+    if (name === 'flow_app_op') {
+      if (!args.op || typeof args.op !== 'object') return respondError(id, -32602, 'op object is required')
+      const cfg = await ensureServer(false)
+      if (!cfg?.token) return respond(id, { isError: true, content: [{ type: 'text', text: 'No server token' }] })
+      try {
+        const res = await fetch(`http://127.0.0.1:${cfg.port}/api/op`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-flow-token': cfg.token },
+          body: JSON.stringify({ op: args.op, rev: Number(args.rev) || Date.now(), wait: true }),
+          signal: AbortSignal.timeout(4000),
+        })
+        const data = res.status === 200 ? await res.json().catch(() => null) : null
+        const state = data && 'state' in data ? data.state : null
+        return respond(id, {
+          content: [{ type: 'text', text: JSON.stringify({ ok: true, state }) }],
+          structuredContent: { ok: true, state },
+        })
+      } catch (err) {
+        return respond(id, { isError: true, content: [{ type: 'text', text: String(err) }] })
+      }
+    }
+
+    if (name === 'flow_app_poll') {
+      const cfg = await ensureServer(false)
+      if (!cfg?.token) return respond(id, { content: [{ type: 'text', text: '{"ok":true,"runs":[]}' }], structuredContent: { ok: true, runs: [] } })
+      const requestedChat = typeof args.chat === 'string' && args.chat ? args.chat : ''
+      const agyList = savedClientSessions().filter(s => s.hookControlled)
+      const target = (requestedChat && agyList.find(s => s.id === requestedChat))
+        || agyList.sort((a, b) => (b.claimed || 0) - (a.claimed || 0))[0]
+      if (!target) {
+        return respond(id, { content: [{ type: 'text', text: '{"ok":true,"runs":[]}' }], structuredContent: { ok: true, runs: [] } })
+      }
+      try {
+        const res = await fetch(`http://127.0.0.1:${cfg.port}/api/hello`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-flow-token': cfg.token },
+          body: JSON.stringify({
+            id: target.id,
+            label: target.label,
+            model: target.model || clientLabel,
+            cwd: target.cwd,
+            transcriptPath: target.transcriptPath || '',
+            hookControlled: true,
+            uiBridge: true,
+            peek: false,
+            active: Date.now(),
+            claimed: target.claimed,
+          }),
+          signal: AbortSignal.timeout(1500),
+        })
+        const data = res.ok ? await res.json().catch(() => null) : null
+        const runs = Array.isArray(data?.runs) ? data.runs : []
+        return respond(id, {
+          content: [{ type: 'text', text: JSON.stringify({ ok: true, chat: target.id, runs }) }],
+          structuredContent: { ok: true, chat: target.id, runs },
+        })
+      } catch {
+        return respond(id, { content: [{ type: 'text', text: '{"ok":true,"runs":[]}' }], structuredContent: { ok: true, runs: [] } })
+      }
+    }
+
+    if (name === 'flow_app_models') {
+      const cfg = await ensureServer(false)
+      if (!cfg?.token) return respond(id, { content: [{ type: 'text', text: '{"ok":true,"models":[]}' }], structuredContent: { ok: true, models: [] } })
+      try {
+        const q = args.refresh ? '?refresh=1' : ''
+        const res = await fetch(`http://127.0.0.1:${cfg.port}/api/models${q}`, {
+          headers: { 'x-flow-token': cfg.token },
+          signal: AbortSignal.timeout(10000),
+        })
+        const data = res.ok ? await res.json().catch(() => null) : null
+        const models = Array.isArray(data?.models) ? data.models : []
+        return respond(id, {
+          content: [{ type: 'text', text: JSON.stringify({ ok: true, models }) }],
+          structuredContent: { ok: true, models },
+        })
+      } catch {
+        return respond(id, { content: [{ type: 'text', text: '{"ok":true,"models":[]}' }], structuredContent: { ok: true, models: [] } })
+      }
+    }
+
     if (name === 'flow_open') {
-      const cfg = await ensureServer(args.openWindow !== false)
+      const cfg = await ensureServer(args.openWindow === true)
       const explicitChat = typeof args.chat === 'string' && args.chat ? args.chat : ''
       const customLabel = typeof args.label === 'string' && args.label ? args.label : ''
       const customCwd = typeof args.cwd === 'string' && args.cwd ? args.cwd : ''
-      const sess = await checkInSession(cfg, explicitChat, customLabel, customCwd)
+      const agyHookSessions = savedClientSessions().filter(s => s.hookControlled)
+      let sess
+      if (!explicitChat && agyHookSessions.length > 0) {
+        sess = agyHookSessions.sort((a, b) => (b.claimed || 0) - (a.claimed || 0))[0]
+        await postHello(cfg, sess)
+        startHeartbeat()
+      } else {
+        sess = await checkInSession(cfg, explicitChat, customLabel, customCwd)
+      }
       const chat = explicitChat || sess.id
       try { await sendOp({ op: 'view', session: chat }, chat) } catch {}
       const store = readStore()
       const flow = flowOf(store, chat)
       return respond(id, {
         content: [{ type: 'text', text: `Agent Flow ready at http://127.0.0.1:${cfg.port}\nSession registered in Chats as "${sess.label}" [${sess.id}]\n\n${summarizeFlow(flow, chat)}` }],
+        structuredContent: { ok: true, chat, port: cfg.port },
       })
     }
 

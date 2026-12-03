@@ -543,6 +543,8 @@ const server = createServer((req, res) => {
         const id = typeof b.id === 'string' ? b.id.trim().slice(0, 200) : ''
         if (!id) { res.writeHead(400); res.end('no id'); return }
         const prev = liveSessions.get(id)
+        const nowMs = Date.now()
+        const uiBridgeSeen = b.uiBridge === true ? nowMs : (prev?.uiBridgeSeen || 0)
         const s = {
           id,
           label: typeof b.label === 'string' && b.label.trim() ? b.label.trim().slice(0, 160) : (prev?.label || id),
@@ -550,9 +552,11 @@ const server = createServer((req, res) => {
           cwd: typeof b.cwd === 'string' ? b.cwd.trim().slice(0, 400) : (prev?.cwd || ''),
           transcriptPath: typeof b.transcriptPath === 'string' && b.transcriptPath.trim() ? b.transcriptPath.trim().slice(0, 500) : (prev?.transcriptPath || ''),
           hookControlled: b.hookControlled === true || prev?.hookControlled === true,
-          active: typeof b.active === 'number' ? b.active : Date.now(),
-          claimed: typeof b.claimed === 'number' ? b.claimed : Date.now(),
-          seen: Date.now(),
+          uiBridgeSeen,
+          uiBridge: uiBridgeSeen > 0 && nowMs - uiBridgeSeen <= 8_000,
+          active: typeof b.active === 'number' ? b.active : nowMs,
+          claimed: typeof b.claimed === 'number' ? b.claimed : nowMs,
+          seen: nowMs,
         }
         liveSessions.set(id, s)
         const peek = b.peek === true
