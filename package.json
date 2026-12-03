@@ -1,0 +1,22 @@
+{
+  "name": "agent-flow",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A local node-based workflow editor for multi-agent coding sessions across Claude Code, Antigravity, Codex, OpenCode, dsh, Cursor, and ZCode.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/acus9345/agent-flow.git"
+  },
+  "bin": {
+    "agent-flow": "./cli/af.mjs"
+  },
+  "scripts": {
+    "setup": "node cli/setup.mjs",
+    "open": "node cli/af.mjs open"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
