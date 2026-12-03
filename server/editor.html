@@ -3699,9 +3699,10 @@ function renderChats() {
   shownChat = v
   const curSess = ((S && S.sessions) || []).find(x => x.id === v)
   const extHost = isExternalSession(v)
-  const instantBridge = Boolean((curSess && curSess.uiBridge) || (inMcpApp && mcpHostCanMessage))
-  el('task').placeholder = curSess && curSess.hookControlled && !instantBridge
-    ? `Queue task (open Antigravity Agent Flow side pane for instant run, else delivers on next turn)`
+  el('task').placeholder = curSess && curSess.hookControlled
+    ? (flow && flow.everyPrompt
+        ? 'Type in Antigravity (On send is active) — or queue a mid-turn follow-up here'
+        : 'Turn on "On send" and type in Antigravity — or queue a task for the next turn')
     : extHost
       ? `Separate headless ${curSess.model} CLI run (type in ${curSess.model} directly to use that chat's history)`
       : 'Task, e.g. add a --verbose flag'

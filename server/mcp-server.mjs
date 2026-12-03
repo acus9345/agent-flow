@@ -420,19 +420,10 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        openWindow: { type: 'boolean', description: 'Open the standalone desktop Agent Flow window (default false in side pane, true if explicitly requested).' },
+        openWindow: { type: 'boolean', description: 'Open the standalone desktop Agent Flow window (default true).' },
         chat: { type: 'string', description: 'Conversation or session ID for this chat so it gets its own entry in Chats.' },
         label: { type: 'string', description: 'Human-readable chat title shown in the Chats sidebar (e.g. "my-repo: fix auth flow").' },
         cwd: { type: 'string', description: 'Active workspace directory path for this chat.' },
-      },
-    },
-    _meta: {
-      ui: { resourceUri: RESOURCE_URI },
-      'com.google.antigravity/ui': {
-        entrypoints: [
-          { type: 'aux_pane', title: 'Agent Flow' },
-          { type: 'global', title: 'Agent Flow' },
-        ],
       },
     },
   },
@@ -711,7 +702,7 @@ async function handleRequest(msg) {
     }
 
     if (name === 'flow_open') {
-      const cfg = await ensureServer(args.openWindow === true)
+      const cfg = await ensureServer(args.openWindow !== false)
       const explicitChat = typeof args.chat === 'string' && args.chat ? args.chat : ''
       const customLabel = typeof args.label === 'string' && args.label ? args.label : ''
       const customCwd = typeof args.cwd === 'string' && args.cwd ? args.cwd : ''
