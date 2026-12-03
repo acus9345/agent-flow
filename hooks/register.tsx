@@ -105,7 +105,7 @@ const CHECK_IN_MS = 1_500
 // Raise it whenever the server or the ops change: a session running newer code
 // takes the editor over from one that runs older code (only the session that
 // edits the mod reloads it; the others keep the code they started with).
-const HOST_VERSION = 17
+const HOST_VERSION = 18
 let isTakingOver = false
 let link: { port: number; token: string } | undefined
 let sessionId = ''
@@ -510,13 +510,31 @@ async function refreshConvo($: $, more = false): Promise<void> {
   }
 }
 
+const extConvos = new Map<string, ConvoItem[]>()
+
+function appendExtMsg(chat: string, role: 'user' | 'assistant', text: string): void {
+  const clean = text.trim().slice(0, 12_000)
+  if (chat === '' || clean === '') return
+  const list = extConvos.get(chat) ?? []
+  const item: ConvoItem = role === 'user' ? { kind: 'user', at: Date.now(), text: clean, images: 0 } : { kind: 'text', at: Date.now(), text: clean }
+  list.push(item)
+  if (list.length > 200) list.splice(0, list.length - 200)
+  extConvos.set(chat, list)
+  if (convo !== undefined && convo.chat === chat && convo.path === '') {
+    convo.items = [...list]
+    convo.note = ''
+  }
+}
+
 async function openConvo($: $, chat: string): Promise<void> {
   const path = await transcriptOf($, chat)
   const size = path === '' ? 0 : ((await $.fs.stat(path).catch(() => undefined))?.size ?? 0)
   const c: Convo = { chat, path, start: size, end: size, head: '', tail: '', entries: [], items: [], agentIds: new Map(), logs: new Map(), note: '' }
   convo = c
   if (path === '') {
-    c.note = "This chat's messages aren't on this computer."
+    const ext = extConvos.get(chat) ?? []
+    c.items = [...ext]
+    c.note = ext.length === 0 ? 'Messages sent through Agent Flow to this chat appear here.' : ''
     void pushState($)
     return
   }
@@ -987,6 +1005,7 @@ async function runIn($: $, task: string, targets: { id: string; model: string; e
         : await post($, to, '/api/deliver', { to: t.id, task: text, text: runPrompt(flow, text, from, '', autoTools($, t.id)), model: t.model, effort: t.effort, flow })
     if (answer?.isLive === true) {
       sent += 1
+      appendExtMsg(t.id, 'user', text)
       await setOtherRun($, t.id, () => ({ ...emptyRun(), task: text, isActive: true, note: 'Sent to this chat' }))
     } else missed.push(t.id.slice(0, 8))
   }
@@ -1040,6 +1059,14 @@ async function onProgress($: $, raw: Record<string, unknown>): Promise<void> {
 async function onEditorOp($: $, raw: Record<string, unknown>, rev: number): Promise<void> {
   appliedRev = Math.max(appliedRev, rev)
   const id = typeof raw.id === 'string' ? raw.id : ''
+  if (raw.op === 'ext-msg') {
+    const chat = str(raw.session, 200) || viewed()
+    const role = raw.role === 'user' ? 'user' : 'assistant'
+    const text = str(raw.text, 12_000)
+    appendExtMsg(chat, role, text)
+    void pushState($)
+    return
+  }
   if (raw.op === 'progress') {
     await onProgress($, raw)
     return
@@ -1085,6 +1112,10 @@ async function onEditorOp($: $, raw: Record<string, unknown>, rev: number): Prom
       const link$ = await serverLink($)
       const answer = link$ === undefined ? undefined : await post($, link$, '/api/deliver', { to: chat, task: typed, text, plain: true })
       if (answer?.isLive !== true) await setNotice($, "Couldn't reach that chat. Check that it is still open.")
+      else {
+        appendExtMsg(chat, 'user', typed)
+        void pushState($)
+      }
     }
     return
   }

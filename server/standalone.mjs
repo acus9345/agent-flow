@@ -132,7 +132,18 @@ let notice = ''
 const runs = new Map()
 const liveSessions = new Map()
 const inbox = new Map()
+const extConvos = new Map()
+let openConvoChat = ''
 const undoStack = []
+
+function appendExtMsg(chatId, role, text) {
+  const clean = String(text || '').trim().slice(0, 12_000)
+  if (!chatId || !clean) return
+  const list = extConvos.get(chatId) ?? []
+  list.push(role === 'user' ? { kind: 'user', at: Date.now(), text: clean, images: 0 } : { kind: 'text', at: Date.now(), text: clean })
+  if (list.length > 200) list.splice(0, list.length - 200)
+  extConvos.set(chatId, list)
+}
 
 function buildStandaloneRunPrompt(flow, chatId, task, from = '') {
   const cli = `node "${join(ROOT, 'cli', 'af.mjs')}" --chat "${chatId}"`
@@ -176,7 +187,9 @@ function runDirectFallback(chatId, item) {
     conversationId: ready.id === 'antigravity' ? chatId : '',
     cwd: process.cwd(),
   }).then(res => {
-    const firstLine = (res.stdout || res.stderr || '').split(/\r?\n/).find(l => l.trim()) || ''
+    const reply = (res.stdout || res.stderr || '').trim()
+    if (reply) appendExtMsg(chatId, 'assistant', reply)
+    const firstLine = reply.split(/\r?\n/).find(l => l.trim()) || ''
     runs.set(chatId, markRun(runs.get(chatId) ?? emptyRun(), res.ok ? 'done' : 'failed', firstLine.slice(0, 180) || (res.ok ? 'Done' : `Exited with code ${res.code}`)))
     broadcast()
   })
@@ -250,7 +263,14 @@ function buildState() {
     chats,
     sessions,
     removedChats: [],
-    convo: null,
+    convo: openConvoChat
+      ? {
+          chat: openConvoChat,
+          items: extConvos.get(openConvoChat) ?? [],
+          hasMore: false,
+          note: (extConvos.get(openConvoChat) ?? []).length ? '' : 'Messages sent through Agent Flow to this chat appear here.',
+        }
+      : null,
     run: runs.get(viewing) ?? emptyRun(),
     designing: null,
     notice,
@@ -323,6 +343,18 @@ function handleOp(raw, rev) {
     broadcast()
     return
   }
+  if (raw.op === 'convo') {
+    const chat = typeof raw.session === 'string' && raw.session ? raw.session : viewing
+    openConvoChat = raw.open === true ? chat : ''
+    broadcast()
+    return
+  }
+  if (raw.op === 'ext-msg') {
+    const chat = typeof raw.session === 'string' && raw.session ? raw.session : viewing
+    appendExtMsg(chat, raw.role === 'user' ? 'user' : 'assistant', raw.text)
+    broadcast()
+    return
+  }
   if (raw.op === 'run') {
     const files = (Array.isArray(raw.files) ? raw.files : []).filter(f => typeof f === 'string' && f).slice(0, 20)
     const typed = typeof raw.task === 'string' ? raw.task.trim() : ''
@@ -337,6 +369,7 @@ function handleOp(raw, rev) {
       const targetFlow = loadFlow(t.id)
       const text = buildStandaloneRunPrompt(targetFlow, t.id, task, from)
       const item = { task: typed, text, model: t.model, effort: t.effort, from, plain: false }
+      appendExtMsg(t.id, 'user', typed)
       runs.set(t.id, { ...emptyRun(), task: typed, isActive: true, from, note: 'Queued: delivering to agent…' })
       if (liveSessions.has(t.id)) {
         const q = inbox.get(t.id) ?? []
@@ -354,6 +387,8 @@ function handleOp(raw, rev) {
     const typed = typeof raw.text === 'string' ? raw.text.trim() : ''
     if (!typed) return
     const item = { task: typed, text: typed, model: '', effort: '', from: '', plain: true }
+    appendExtMsg(chat, 'user', typed)
+    runs.set(chat, { ...(runs.get(chat) ?? emptyRun()), task: typed, isActive: true, note: 'Queued: delivering to agent…' })
     if (liveSessions.has(chat)) {
       const q = inbox.get(chat) ?? []
       q.push(item)

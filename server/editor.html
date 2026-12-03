@@ -3563,15 +3563,19 @@ function renderConvo(fresh) {
   if (chat && (!c || c.chat !== chat) && !fresh && convoAsked !== chat) { convoAsked = chat; send({ op: 'convo', session: chat, open: true }) }
   const list = el('cvList')
   if (!c || c.chat !== chat) { list.innerHTML = '<div class="cv-none">Reading messages…</div>'; convoShown = null; return }
-  const keys = [...convoOpen].join('|')
+  const isLiveRun = !!(S && S.run && S.run.isActive)
+  const runKey = isLiveRun ? '|run:' + (S.run.note || '1') : ''
+  const keys = [...convoOpen].join('|') + runKey
   if (c === convoShown && keys === convoDrawnKeys) return
   const first = convoShown === null
   convoShown = c; convoDrawnKeys = keys
   const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 120
   const top = list.scrollTop
+  const liveBanner = isLiveRun ? '<div class="cv-msg"><div class="cv-none" style="display:flex;align-items:center;gap:8px;padding:8px 0"><span class="cv-live"></span>' + escHtml(S.run.note || 'Running…') + '</div></div>' : ''
   list.innerHTML = (c.hasMore ? '<button class="flat cv-more">Load earlier messages</button>' : '') +
     (c.note ? '<div class="cv-none">' + escHtml(c.note) + '</div>' : '') +
-    (c.items.length ? (ctx => c.items.map(it => convoItemHtml(it, 0, ctx)).join(''))({ name: 'Main agent', last: '' }) : c.note ? '' : '<div class="cv-none">No messages in this chat yet.</div>')
+    (c.items.length ? (ctx => c.items.map(it => convoItemHtml(it, 0, ctx)).join(''))({ name: 'Main agent', last: '' }) : c.note || isLiveRun ? '' : '<div class="cv-none">No messages in this chat yet.</div>') +
+    liveBanner
   list.scrollTop = first || nearBottom ? list.scrollHeight : top
 }
 el('cvList').addEventListener('click', e => {
@@ -4900,6 +4904,10 @@ if (window.__agentFlowApp && window.ipc) {
   el('top').addEventListener('dblclick', e => { if (isBare(e.target)) window.ipc.postMessage('max') })
 }
 
+function isExternalSession(id) {
+  const s = ((S && S.sessions) || []).find(x => x.id === id)
+  return !!(s && s.model && !/claude|opus|sonnet|haiku|fable/i.test(s.model))
+}
 function run() {
   const task = el('task').value.trim()
   if (!task) { el('task').focus(); toast('Type a task first.'); return }
@@ -4908,6 +4916,10 @@ function run() {
   const t = targets()
   send(t.length ? { op: 'run', task, files, targets: t } : { op: 'run', task, files })
   el('task').value = ''
+  const targetId = (t[0] && t[0].id) || (S && S.viewing) || ''
+  const sess = ((S && S.sessions) || []).find(x => x.id === targetId)
+  toast('Sent to ' + (sess ? chatName(sess) : 'agent'))
+  if (isExternalSession(targetId) && !convoOn) openConvo()
 }
 
 let bannerTimer = null

@@ -114,6 +114,18 @@ async function postProgress(cfg, chat, step, status, note) {
   } catch {}
 }
 
+async function postExtMsg(cfg, chat, role, text) {
+  if (!cfg?.token || !chat || !text) return
+  try {
+    await fetch(`http://127.0.0.1:${cfg.port}/api/op`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-flow-token': cfg.token },
+      body: JSON.stringify({ op: { op: 'ext-msg', session: chat, role, text } }),
+      signal: AbortSignal.timeout(2000),
+    })
+  } catch {}
+}
+
 let runningQueue = Promise.resolve()
 function dispatchIncomingRuns(sess, runs) {
   if (!Array.isArray(runs) || !runs.length) return
@@ -125,17 +137,24 @@ function dispatchIncomingRuns(sess, runs) {
       const cfg = getLiveConfig()
       const chat = sess.id
       await postProgress(cfg, chat, '', 'running', `Running in ${clientLabel}…`)
-      const res = await runLocalAgent({
-        runner,
-        prompt,
-        model: typeof run?.model === 'string' ? run.model : '',
-        effort: typeof run?.effort === 'string' ? run.effort : '',
-        conversationId: runner === 'antigravity' ? chat : '',
-        cwd: sess.cwd || mcpSessionCwd || process.cwd(),
-        timeoutMs: 600_000,
-      })
+      let res = { ok: false, code: 1, stdout: '', stderr: 'Failed to start local agent' }
+      try {
+        res = await runLocalAgent({
+          runner,
+          prompt,
+          model: typeof run?.model === 'string' ? run.model : '',
+          effort: typeof run?.effort === 'string' ? run.effort : '',
+          conversationId: runner === 'antigravity' ? chat : '',
+          cwd: sess.cwd || mcpSessionCwd || process.cwd(),
+          timeoutMs: 300_000,
+        })
+      } catch (err) {
+        res = { ok: false, code: 1, stdout: '', stderr: err instanceof Error ? err.message : String(err) }
+      }
       const liveCfg = getLiveConfig()
-      const firstLine = (res.stdout || res.stderr || '').split(/\r?\n/).find(l => l.trim()) || ''
+      const reply = (res.stdout || res.stderr || '').trim()
+      await postExtMsg(liveCfg, chat, 'assistant', reply || (res.ok ? 'Done.' : `Exited with code ${res.code}`))
+      const firstLine = reply.split(/\r?\n/).find(l => l.trim()) || ''
       await postProgress(
         liveCfg,
         chat,
