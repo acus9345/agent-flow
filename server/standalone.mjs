@@ -125,6 +125,7 @@ let appliedRev = 0
 let skills = discoverSkills()
 let notice = ''
 const runs = new Map()
+const liveSessions = new Map()
 const undoStack = []
 const redoStack = []
 const clients = new Set()
@@ -174,12 +175,21 @@ function buildState() {
     view[n.id] = { number: number.get(n.id) ?? null, who: whoLabel(n, flow), tags: nodeTags(n).join(' · '), fill: fillOf(n) }
   }
   const chats = store.chats && typeof store.chats === 'object' ? store.chats : { [viewing]: Date.now() }
-  const sessions = Object.entries(chats).map(([id, claimed]) => ({
-    id,
-    label: id === 'local' ? 'Local Agents' : id,
-    cwd: process.cwd(),
-    claimed: typeof claimed === 'number' ? claimed : 0,
-  }))
+  const now = Date.now()
+  const sessionMap = new Map()
+  for (const [id, claimed] of Object.entries(chats)) {
+    sessionMap.set(id, {
+      id,
+      label: id === 'local' ? 'Local Agents' : id,
+      cwd: process.cwd(),
+      claimed: typeof claimed === 'number' ? claimed : 0,
+    })
+  }
+  for (const [id, s] of liveSessions.entries()) {
+    if (now - s.seen > 120_000) { liveSessions.delete(id); continue }
+    sessionMap.set(id, s)
+  }
+  const sessions = [...sessionMap.values()]
   return {
     flow,
     viewing,
@@ -340,6 +350,35 @@ const server = createServer((req, res) => {
   if (u.pathname === '/api/state') {
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(JSON.stringify(buildState()))
+    return
+  }
+  if (u.pathname === '/api/hello' && req.method === 'POST') {
+    let body = ''
+    req.setEncoding('utf8')
+    req.on('data', chunk => { body += chunk })
+    req.on('end', () => {
+      try {
+        const b = JSON.parse(body || '{}')
+        const id = typeof b.id === 'string' ? b.id.trim().slice(0, 200) : ''
+        if (!id) { res.writeHead(400); res.end('no id'); return }
+        const s = {
+          id,
+          label: typeof b.label === 'string' && b.label.trim() ? b.label.trim().slice(0, 160) : id,
+          model: typeof b.model === 'string' ? b.model.trim().slice(0, 80) : '',
+          cwd: typeof b.cwd === 'string' ? b.cwd.trim().slice(0, 400) : '',
+          active: typeof b.active === 'number' ? b.active : Date.now(),
+          claimed: typeof b.claimed === 'number' ? b.claimed : Date.now(),
+          seen: Date.now(),
+        }
+        liveSessions.set(id, s)
+        broadcast()
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, runs: [], version: 16 }))
+      } catch {
+        res.writeHead(400)
+        res.end('bad json')
+      }
+    })
     return
   }
   if (u.pathname === '/api/op' && req.method === 'POST') {

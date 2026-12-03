@@ -21,6 +21,76 @@ const HOME = homedir()
 const RESOURCE_URI = 'ui://agent-flow/editor.html'
 const MIME_TYPE = 'text/html;profile=mcp-app'
 
+let clientLabel = 'Agent'
+let clientSlug = 'agent'
+let mcpSessionId = ''
+let mcpSessionLabel = ''
+let mcpClaimedAt = 0
+let heartbeatTimer = null
+
+function slugify(s) {
+  return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48)
+}
+
+function prettyClient(name) {
+  const n = String(name || '').trim()
+  if (!n) return 'Agent'
+  if (/antigravity|agy/i.test(n)) return 'Antigravity'
+  if (/codex/i.test(n)) return 'Codex'
+  if (/cursor/i.test(n)) return 'Cursor'
+  if (/opencode/i.test(n)) return 'OpenCode'
+  if (/zcode/i.test(n)) return 'ZCode'
+  if (/dsh|deepseek/i.test(n)) return 'dsh'
+  if (/claude/i.test(n)) return 'Claude'
+  return n.slice(0, 32)
+}
+
+function ensureSessionIdentity(customChat, customLabel) {
+  const cwd = process.cwd()
+  const folder = cwd.split(/[\\/]/).filter(Boolean).at(-1) || 'workspace'
+  if (customChat) mcpSessionId = customChat
+  else if (!mcpSessionId) mcpSessionId = `${clientSlug}-${slugify(folder) || process.pid}`
+  if (customLabel) mcpSessionLabel = customLabel
+  else if (!mcpSessionLabel) mcpSessionLabel = `${clientLabel} · ${folder}`
+  if (!mcpClaimedAt) mcpClaimedAt = Date.now()
+  return { id: mcpSessionId, label: mcpSessionLabel, cwd, claimed: mcpClaimedAt }
+}
+
+async function postHello(cfg, sess) {
+  if (!cfg?.token || !sess?.id) return false
+  try {
+    const res = await fetch(`http://127.0.0.1:${cfg.port}/api/hello`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-flow-token': cfg.token },
+      body: JSON.stringify({
+        id: sess.id,
+        label: sess.label,
+        model: clientLabel,
+        cwd: sess.cwd,
+        active: Date.now(),
+        claimed: sess.claimed,
+      }),
+      signal: AbortSignal.timeout(1500),
+    })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
+async function checkInSession(cfg, customChat, customLabel) {
+  const sess = ensureSessionIdentity(customChat, customLabel)
+  await postHello(cfg, sess)
+  if (!heartbeatTimer) {
+    heartbeatTimer = setInterval(() => {
+      const live = getLiveConfig()
+      void postHello(live, { id: mcpSessionId, label: mcpSessionLabel, cwd: process.cwd(), claimed: mcpClaimedAt })
+    }, 15_000)
+    heartbeatTimer.unref()
+  }
+  return sess
+}
+
 function findStorePath() {
   const dir = join(process.env.CLAUDE_CONFIG_DIR || join(HOME, '.claude'), 'plugins', 'store')
   if (existsSync(dir)) {
@@ -266,6 +336,9 @@ function respondError(id, code, message) {
 async function handleRequest(msg) {
   const { id, method, params } = msg
   if (method === 'initialize') {
+    const cName = params?.clientInfo?.name || ''
+    clientLabel = prettyClient(cName)
+    clientSlug = slugify(clientLabel) || 'agent'
     const requested = params?.protocolVersion
     const supported = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
     return respond(id, {
@@ -303,11 +376,15 @@ async function handleRequest(msg) {
 
     if (name === 'flow_open') {
       const cfg = await ensureServer(args.openWindow !== false)
+      const explicitChat = typeof args.chat === 'string' && args.chat ? args.chat : ''
+      const customLabel = typeof args.label === 'string' && args.label ? args.label : ''
+      const sess = await checkInSession(cfg, explicitChat, customLabel)
+      const chat = explicitChat || sess.id
+      try { await sendOp({ op: 'view', session: chat }, chat) } catch {}
       const store = readStore()
-      const chat = typeof args.chat === 'string' && args.chat ? args.chat : defaultChatId(store)
       const flow = flowOf(store, chat)
       return respond(id, {
-        content: [{ type: 'text', text: `Agent Flow ready at http://127.0.0.1:${cfg.port}\n\n${summarizeFlow(flow, chat)}` }],
+        content: [{ type: 'text', text: `Agent Flow ready at http://127.0.0.1:${cfg.port}\nSession registered in Chats as "${sess.label}" [${sess.id}]\n\n${summarizeFlow(flow, chat)}` }],
       })
     }
 
