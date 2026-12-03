@@ -59,6 +59,7 @@ struct Shared {
     state_seq: u64,
     sessions: HashMap<String, Session>,
     inbox: HashMap<String, Vec<Value>>,
+    ext_convos: HashMap<String, Vec<Value>>,
     clients: Vec<TcpStream>,
 }
 
@@ -271,6 +272,20 @@ impl Server {
         match shared.state.clone() {
             Some(Value::Object(mut state)) => {
                 state.insert("sessions".into(), Value::Array(Self::live_sessions(shared)));
+                if let Some(Value::Object(convo)) = state.get_mut("convo") {
+                    let chat = convo.get("chat").and_then(Value::as_str).unwrap_or("").to_string();
+                    let empty_items = convo.get("items").and_then(Value::as_array).map(|a| a.is_empty()).unwrap_or(true);
+                    if !chat.is_empty() && empty_items {
+                        if let Some(ext) = shared.ext_convos.get(&chat) {
+                            if !ext.is_empty() {
+                                convo.insert("items".into(), Value::Array(ext.clone()));
+                                convo.insert("note".into(), Value::String(String::new()));
+                            }
+                        } else if convo.get("note").and_then(Value::as_str) == Some("This chat's messages aren't on this computer.") {
+                            convo.insert("note".into(), Value::String("Messages sent through Agent Flow to this chat appear here.".into()));
+                        }
+                    }
+                }
                 Value::Object(state)
             }
             Some(other) => other,
@@ -418,10 +433,11 @@ impl Server {
                 if to.is_empty() {
                     return send(stream, 400, b"no session", plain);
                 }
+                let task_text = text(body.get("task"), 8000);
                 let mut shared = self.shared.lock().unwrap();
                 let held = shared.inbox.entry(to.clone()).or_default();
                 held.push(json!({
-                    "task": text(body.get("task"), 8000),
+                    "task": task_text,
                     "text": text(body.get("text"), 200_000),
                     "model": text(body.get("model"), 80),
                     "effort": text(body.get("effort"), 10),
@@ -431,6 +447,17 @@ impl Server {
                 }));
                 let extra = held.len().saturating_sub(5);
                 held.drain(..extra);
+                if !task_text.trim().is_empty() {
+                    let log = shared.ext_convos.entry(to.clone()).or_default();
+                    log.push(json!({ "kind": "user", "at": now_ms(), "text": task_text.trim(), "images": 0 }));
+                    if log.len() > 200 {
+                        let drop_n = log.len() - 200;
+                        log.drain(..drop_n);
+                    }
+                    if shared.state.is_some() {
+                        self.broadcast(&mut shared);
+                    }
+                }
                 let is_live = shared.sessions.contains_key(&to);
                 drop(shared);
                 send_json(stream, &json!({ "ok": true, "isLive": is_live }));
@@ -446,6 +473,30 @@ impl Server {
                 send(stream, 204, b"", plain);
             }
             "/api/op" => {
+                if let Some(op_obj) = body.get("op").and_then(Value::as_object) {
+                    if op_obj.get("op").and_then(Value::as_str) == Some("ext-msg") {
+                        let chat = text(op_obj.get("session"), 200);
+                        let role = text(op_obj.get("role"), 20);
+                        let msg = text(op_obj.get("text"), 12_000);
+                        if !chat.is_empty() && !msg.trim().is_empty() {
+                            let mut shared = self.shared.lock().unwrap();
+                            let log = shared.ext_convos.entry(chat).or_default();
+                            if role == "user" {
+                                log.push(json!({ "kind": "user", "at": now_ms(), "text": msg.trim(), "images": 0 }));
+                            } else {
+                                log.push(json!({ "kind": "text", "at": now_ms(), "text": msg.trim() }));
+                            }
+                            if log.len() > 200 {
+                                let drop_n = log.len() - 200;
+                                log.drain(..drop_n);
+                            }
+                            if shared.state.is_some() {
+                                self.broadcast(&mut shared);
+                            }
+                        }
+                        return send(stream, 204, b"", plain);
+                    }
+                }
                 let seq = self.shared.lock().unwrap().state_seq;
                 emit(&json!({ "type": "op", "op": body.get("op").cloned().unwrap_or(Value::Null), "rev": body.get("rev").cloned().unwrap_or(Value::Null) }));
                 if body.get("wait") == Some(&Value::Bool(true)) {
