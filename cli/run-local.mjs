@@ -236,6 +236,23 @@ function buildInvocation(info, { prompt, model, effort, readOnly, conversationId
       return { command: info.path, args, stdin: prompt }
     }
     case 'antigravity': {
+      // agy-inject bridge: drive the running Antigravity app itself (persistent
+      // multi-turn session, live streaming) instead of shelling out to `agy`.
+      // Detected through the bridge heartbeat; force with AGY_USE_BRIDGE=1.
+      const bridgeAcp = join(HOME, 'Downloads', 'nothing', 'agy-inject', 'bin', 'agy-acp.mjs')
+      const beatFile = join(HOME, 'Downloads', 'nothing', 'work', 'bridge.heartbeat')
+      let bridgeUp = process.env.AGY_USE_BRIDGE === '1'
+      if (!bridgeUp && existsSync(bridgeAcp) && existsSync(beatFile)) {
+        try {
+          const beat = JSON.parse(readFileSync(beatFile, 'utf8'))
+          bridgeUp = Date.now() - Number(beat.at) < 20000
+        } catch { bridgeUp = false }
+      }
+      if (bridgeUp && existsSync(bridgeAcp)) {
+        const args = [bridgeAcp, '-p', prompt, '--timeout', '900']
+        if (uuidOk) args.push('--conversation', String(conversationId).trim())
+        return { command: process.execPath, args, stdin: '' }
+      }
       const args = []
       if (uuidOk) args.push('--conversation', String(conversationId).trim())
       args.push('-p', prompt, '--print-timeout', '300s')
