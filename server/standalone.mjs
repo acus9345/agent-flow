@@ -177,20 +177,19 @@ function buildState() {
   }
   const chats = store.chats && typeof store.chats === 'object' ? store.chats : { [viewing]: Date.now() }
   const now = Date.now()
-  const sessionMap = new Map()
-  for (const [id, claimed] of Object.entries(chats)) {
-    sessionMap.set(id, {
-      id,
-      label: id === 'local' ? 'Local Agents' : id,
-      cwd: process.cwd(),
-      claimed: typeof claimed === 'number' ? claimed : 0,
-    })
-  }
+  const sessions = []
   for (const [id, s] of liveSessions.entries()) {
     if (now - s.seen > 120_000) { liveSessions.delete(id); continue }
-    sessionMap.set(id, s)
+    sessions.push(s)
   }
-  const sessions = [...sessionMap.values()]
+  if (!sessions.length) {
+    sessions.push({
+      id: viewing,
+      label: viewing === 'local' ? 'Local session' : viewing.replace(/^antigravity-/, 'Antigravity · '),
+      cwd: process.cwd(),
+      claimed: typeof chats[viewing] === 'number' ? chats[viewing] : now,
+    })
+  }
   return {
     flow,
     viewing,

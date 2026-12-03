@@ -48,10 +48,11 @@ function prettyClient(name) {
 function ensureSessionIdentity(customChat, customLabel) {
   const cwd = process.cwd()
   const folder = cwd.split(/[\\/]/).filter(Boolean).at(-1) || 'workspace'
+  const sameAsClient = slugify(folder) === clientSlug
   if (customChat) mcpSessionId = customChat
-  else if (!mcpSessionId) mcpSessionId = `${clientSlug}-${slugify(folder) || process.pid}`
+  else if (!mcpSessionId) mcpSessionId = sameAsClient ? clientSlug : `${clientSlug}-${slugify(folder) || process.pid}`
   if (customLabel) mcpSessionLabel = customLabel
-  else if (!mcpSessionLabel) mcpSessionLabel = `${clientLabel} · ${folder}`
+  else if (!mcpSessionLabel) mcpSessionLabel = sameAsClient ? clientLabel : `${clientLabel} · ${folder}`
   if (!mcpClaimedAt) mcpClaimedAt = Date.now()
   return { id: mcpSessionId, label: mcpSessionLabel, cwd, claimed: mcpClaimedAt }
 }
