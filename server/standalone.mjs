@@ -313,7 +313,10 @@ function handleOp(raw, rev) {
   if (raw.op === 'delete-chat' && typeof raw.session === 'string' && raw.session) {
     store = readStore()
     if (store.chats && typeof store.chats === 'object') delete store.chats[raw.session]
+    if (store.mcpSessions && typeof store.mcpSessions === 'object') delete store.mcpSessions[raw.session]
     delete store[`flow:${raw.session}`]
+    liveSessions.delete(raw.session)
+    inbox.delete(raw.session)
     if (viewing === raw.session) viewing = defaultChat()
     store.viewing = viewing
     writeStore(store)

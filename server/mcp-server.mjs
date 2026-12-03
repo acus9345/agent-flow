@@ -4,7 +4,7 @@
 // Auto-connects to Claude Code's live server on 127.0.0.1:4747 if running, or
 // launches server/standalone.mjs automatically so Agent Flow works even without
 // Claude Code open.
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -28,6 +28,7 @@ let mcpSessionLabel = ''
 let mcpSessionCwd = ''
 let mcpClaimedAt = 0
 let heartbeatTimer = null
+const registeredSessions = new Map()
 
 function slugify(s) {
   return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48)
@@ -51,12 +52,54 @@ function ensureSessionIdentity(customChat, customLabel, customCwd) {
   const cwd = mcpSessionCwd || process.cwd()
   const folder = cwd.split(/[\\/]/).filter(Boolean).at(-1) || 'workspace'
   const sameAsClient = slugify(folder) === clientSlug
-  if (customChat) mcpSessionId = customChat
-  else if (!mcpSessionId) mcpSessionId = sameAsClient ? clientSlug : `${clientSlug}-${slugify(folder) || process.pid}`
-  if (customLabel) mcpSessionLabel = customLabel
-  else if (!mcpSessionLabel) mcpSessionLabel = sameAsClient ? clientLabel : `${clientLabel} · ${folder}`
-  if (!mcpClaimedAt) mcpClaimedAt = Date.now()
-  return { id: mcpSessionId, label: mcpSessionLabel, cwd, claimed: mcpClaimedAt }
+  const id = customChat || mcpSessionId || (sameAsClient ? clientSlug : `${clientSlug}-${slugify(folder) || process.pid}`)
+  const prev = registeredSessions.get(id)
+  const label = customLabel || prev?.label || (sameAsClient ? clientLabel : `${clientLabel} · ${folder}`)
+  const claimed = prev?.claimed || Date.now()
+  mcpSessionId = id
+  mcpSessionLabel = label
+  mcpClaimedAt = claimed
+  const sess = { id, label, cwd, client: clientSlug, claimed }
+  registeredSessions.set(id, sess)
+  saveMcpSession(sess)
+  return sess
+}
+
+function saveMcpSession(sess) {
+  try {
+    const p = findStorePath()
+    const store = readStore()
+    if (!store.mcpSessions || typeof store.mcpSessions !== 'object') store.mcpSessions = {}
+    store.mcpSessions[sess.id] = {
+      id: sess.id,
+      label: sess.label,
+      cwd: sess.cwd,
+      client: sess.client || clientSlug,
+      claimed: sess.claimed,
+    }
+    if (!store.chats || typeof store.chats !== 'object') store.chats = {}
+    if (!store.chats[sess.id]) store.chats[sess.id] = sess.claimed
+    mkdirSync(dirname(p), { recursive: true })
+    writeFileSync(p, JSON.stringify(store, null, 2), 'utf8')
+  } catch {}
+}
+
+function savedClientSessions() {
+  const store = readStore()
+  const raw = store.mcpSessions && typeof store.mcpSessions === 'object' ? store.mcpSessions : {}
+  const list = []
+  for (const s of Object.values(raw)) {
+    if (!s || typeof s !== 'object' || typeof s.id !== 'string' || !s.id) continue
+    if (s.client && s.client !== clientSlug) continue
+    list.push({
+      id: s.id,
+      label: typeof s.label === 'string' && s.label ? s.label : s.id,
+      cwd: typeof s.cwd === 'string' ? s.cwd : process.cwd(),
+      client: s.client || clientSlug,
+      claimed: typeof s.claimed === 'number' ? s.claimed : Date.now(),
+    })
+  }
+  return list
 }
 
 async function postProgress(cfg, chat, step, status, note) {
@@ -72,7 +115,7 @@ async function postProgress(cfg, chat, step, status, note) {
 }
 
 let runningQueue = Promise.resolve()
-function dispatchIncomingRuns(runs) {
+function dispatchIncomingRuns(sess, runs) {
   if (!Array.isArray(runs) || !runs.length) return
   const runner = ['claude', 'antigravity', 'codex', 'opencode', 'dsh', 'cursor', 'zcode'].includes(clientSlug) ? clientSlug : 'claude'
   for (const run of runs) {
@@ -80,7 +123,7 @@ function dispatchIncomingRuns(runs) {
     if (!prompt) continue
     runningQueue = runningQueue.then(async () => {
       const cfg = getLiveConfig()
-      const chat = mcpSessionId
+      const chat = sess.id
       await postProgress(cfg, chat, '', 'running', `Running in ${clientLabel}…`)
       const res = await runLocalAgent({
         runner,
@@ -88,7 +131,7 @@ function dispatchIncomingRuns(runs) {
         model: typeof run?.model === 'string' ? run.model : '',
         effort: typeof run?.effort === 'string' ? run.effort : '',
         conversationId: runner === 'antigravity' ? chat : '',
-        cwd: mcpSessionCwd || process.cwd(),
+        cwd: sess.cwd || mcpSessionCwd || process.cwd(),
         timeoutMs: 600_000,
       })
       const liveCfg = getLiveConfig()
@@ -122,7 +165,7 @@ async function postHello(cfg, sess) {
     })
     if (!res.ok) return false
     const data = await res.json().catch(() => null)
-    if (data && Array.isArray(data.runs) && data.runs.length) dispatchIncomingRuns(data.runs)
+    if (data && Array.isArray(data.runs) && data.runs.length) dispatchIncomingRuns(sess, data.runs)
     return true
   } catch {
     return false
@@ -131,24 +174,42 @@ async function postHello(cfg, sess) {
 
 let missedHellos = 0
 
+function startHeartbeat() {
+  if (heartbeatTimer) return
+  heartbeatTimer = setInterval(async () => {
+    const list = savedClientSessions()
+    if (!list.length) return
+    const live = getLiveConfig()
+    let anyOk = false
+    for (const sess of list) {
+      if (await postHello(live, sess)) anyOk = true
+    }
+    if (anyOk) {
+      missedHellos = 0
+    } else if (++missedHellos >= 2) {
+      missedHellos = 0
+      const nextCfg = await ensureServer(false).catch(() => null)
+      if (nextCfg) {
+        for (const sess of list) await postHello(nextCfg, sess)
+      }
+    }
+  }, 3_000)
+  heartbeatTimer.unref()
+}
+
+async function autoRestoreClientSessions() {
+  const list = savedClientSessions()
+  if (!list.length) return
+  for (const s of list) registeredSessions.set(s.id, s)
+  const cfg = await ensureServer(false).catch(() => getLiveConfig())
+  for (const s of list) await postHello(cfg, s)
+  startHeartbeat()
+}
+
 async function checkInSession(cfg, customChat, customLabel, customCwd) {
   const sess = ensureSessionIdentity(customChat, customLabel, customCwd)
   if (await postHello(cfg, sess)) missedHellos = 0
-  if (!heartbeatTimer) {
-    heartbeatTimer = setInterval(async () => {
-      if (!mcpSessionId) return
-      const live = getLiveConfig()
-      const ok = await postHello(live, { id: mcpSessionId, label: mcpSessionLabel, cwd: mcpSessionCwd || process.cwd(), claimed: mcpClaimedAt })
-      if (ok) {
-        missedHellos = 0
-      } else if (mcpClaimedAt > 0 && ++missedHellos >= 2) {
-        missedHellos = 0
-        const nextCfg = await ensureServer(false).catch(() => null)
-        if (nextCfg) await postHello(nextCfg, { id: mcpSessionId, label: mcpSessionLabel, cwd: mcpSessionCwd || process.cwd(), claimed: mcpClaimedAt })
-      }
-    }, 3_000)
-    heartbeatTimer.unref()
-  }
+  startHeartbeat()
   return sess
 }
 
@@ -402,6 +463,8 @@ async function handleRequest(msg) {
     const cName = params?.clientInfo?.name || ''
     clientLabel = prettyClient(cName)
     clientSlug = slugify(clientLabel) || 'agent'
+    // Automatically restore every chat where /agent-flow was typed previously for this agent.
+    void autoRestoreClientSessions().catch(() => {})
     const requested = params?.protocolVersion
     const supported = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
     return respond(id, {
