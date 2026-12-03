@@ -15,10 +15,10 @@
 #![windows_subsystem = "console"]
 
 use std::collections::HashMap;
-use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -46,6 +46,8 @@ struct Session {
     label: String,
     model: String,
     cwd: String,
+    transcript_path: String,
+    hook_controlled: bool,
     active: f64,
     /// When /agent-flow was last typed in that chat: the editor switches to it.
     claimed: f64,
@@ -60,6 +62,7 @@ struct Shared {
     sessions: HashMap<String, Session>,
     inbox: HashMap<String, Vec<Value>>,
     ext_convos: HashMap<String, Vec<Value>>,
+    watched_transcript: (String, u64),
     clients: Vec<TcpStream>,
 }
 
@@ -222,6 +225,158 @@ fn send_json(stream: &mut TcpStream, value: &Value) {
     send(stream, 200, value.to_string().as_bytes(), "application/json; charset=utf-8");
 }
 
+fn clip_str(s: &str, max: usize) -> String {
+    let mut out: String = s.chars().take(max).collect();
+    if s.chars().count() > max {
+        out.push('…');
+    }
+    out
+}
+
+fn clean_agy_user(raw: &str) -> String {
+    let mut s = raw.to_string();
+    if let (Some(a), Some(b)) = (s.find("<USER_REQUEST>"), s.find("</USER_REQUEST>")) {
+        if b > a + 14 {
+            s = s[a + 14..b].to_string();
+        }
+    }
+    for tag in ["ADDITIONAL_METADATA", "USER_SETTINGS_CHANGE"] {
+        let open = format!("<{tag}>");
+        let close = format!("</{tag}>");
+        while let (Some(a), Some(b)) = (s.find(&open), s.find(&close)) {
+            if b > a {
+                s.replace_range(a..b + close.len(), "");
+            } else {
+                break;
+            }
+        }
+    }
+    s.trim().to_string()
+}
+
+fn agy_tool_line(args: Option<&Value>) -> String {
+    let Some(obj) = args.and_then(Value::as_object) else { return String::new() };
+    for k in ["toolSummary", "focus", "description", "command", "CommandLine", "file_path", "Path", "path", "pattern", "url", "query", "prompt"] {
+        if let Some(v) = obj.get(k).and_then(Value::as_str) {
+            let trimmed = v.trim().trim_matches('"');
+            if !trimmed.is_empty() {
+                return clip_str(trimmed.lines().next().unwrap_or(""), 140);
+            }
+        }
+    }
+    for v in obj.values() {
+        if let Some(s) = v.as_str() {
+            let trimmed = s.trim().trim_matches('"');
+            if !trimmed.is_empty() {
+                return clip_str(trimmed.lines().next().unwrap_or(""), 140);
+            }
+        }
+    }
+    String::new()
+}
+
+fn resolve_agy_transcript(shared: &Shared, chat: &str) -> Option<PathBuf> {
+    if let Some(sess) = shared.sessions.get(chat) {
+        if !sess.transcript_path.is_empty() {
+            let p = PathBuf::from(&sess.transcript_path);
+            if p.exists() {
+                return Some(p);
+            }
+        }
+    }
+    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).ok()?;
+    let p = PathBuf::from(home)
+        .join(".gemini")
+        .join("antigravity")
+        .join("brain")
+        .join(chat)
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl");
+    p.exists().then_some(p)
+}
+
+fn read_agy_transcript(path: &Path) -> Vec<Value> {
+    let Ok(mut file) = File::open(path) else { return Vec::new() };
+    let Ok(meta) = file.metadata() else { return Vec::new() };
+    let size = meta.len();
+    const MAX_READ: u64 = 2_000_000;
+    let start = size.saturating_sub(MAX_READ);
+    if start > 0 && file.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut buf = Vec::new();
+    if file.read_to_end(&mut buf).is_err() {
+        return Vec::new();
+    }
+    let raw = String::from_utf8_lossy(&buf);
+    let body = if start > 0 {
+        match raw.find('\n') {
+            Some(i) => &raw[i + 1..],
+            None => return Vec::new(),
+        }
+    } else {
+        &raw
+    };
+
+    let mut items: Vec<Value> = Vec::new();
+    let mut seq_ms: u64 = 1;
+    for line in body.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        let Some(kind) = v.get("type").and_then(Value::as_str) else { continue };
+        seq_ms += 1;
+        let at = now_ms().saturating_sub(10_000).saturating_add(seq_ms);
+        if kind == "USER_INPUT" {
+            let content = v.get("content").and_then(Value::as_str).unwrap_or("");
+            let clean = clean_agy_user(content);
+            if !clean.is_empty() {
+                items.push(json!({ "kind": "user", "at": at, "text": clip_str(&clean, 6000), "images": 0 }));
+            }
+        } else if kind == "PLANNER_RESPONSE" {
+            if let Some(calls) = v.get("tool_calls").and_then(Value::as_array) {
+                if !calls.is_empty() {
+                    let mut tools: Vec<Value> = Vec::new();
+                    for tc in calls {
+                        let name = tc.get("name").and_then(Value::as_str).unwrap_or("");
+                        if name.is_empty() {
+                            continue;
+                        }
+                        tools.push(json!({ "name": name, "text": agy_tool_line(tc.get("args")) }));
+                    }
+                    if !tools.is_empty() {
+                        if let Some(last) = items.last_mut() {
+                            if last.get("kind").and_then(Value::as_str) == Some("work") {
+                                if let Some(arr) = last.get_mut("tools").and_then(Value::as_array_mut) {
+                                    arr.extend(tools);
+                                }
+                                last["end"] = json!(at);
+                            } else {
+                                items.push(json!({ "kind": "work", "at": at, "end": at, "tools": tools }));
+                            }
+                        } else {
+                            items.push(json!({ "kind": "work", "at": at, "end": at, "tools": tools }));
+                        }
+                    }
+                }
+            }
+            if let Some(content) = v.get("content").and_then(Value::as_str) {
+                let clean = content.trim();
+                if !clean.is_empty() {
+                    items.push(json!({ "kind": "text", "at": at, "text": clip_str(clean, 6000) }));
+                }
+            }
+        }
+    }
+    if items.len() > 120 {
+        let drop_n = items.len() - 120;
+        items.drain(..drop_n);
+    }
+    items
+}
+
 impl Server {
     fn token_ok(&self, given: Option<&str>) -> bool {
         same_secret(given.unwrap_or("").as_bytes(), self.token.as_bytes())
@@ -264,7 +419,15 @@ impl Server {
         let mut list: Vec<&Session> = shared.sessions.values().collect();
         list.sort_by(|a, b| b.active.partial_cmp(&a.active).unwrap_or(std::cmp::Ordering::Equal).then(a.id.cmp(&b.id)));
         list.iter()
-            .map(|s| json!({ "id": s.id, "label": s.label, "model": s.model, "cwd": s.cwd, "active": s.active, "claimed": s.claimed }))
+            .map(|s| json!({
+                "id": s.id,
+                "label": s.label,
+                "model": s.model,
+                "cwd": s.cwd,
+                "active": s.active,
+                "claimed": s.claimed,
+                "hookControlled": s.hook_controlled,
+            }))
             .collect()
     }
 
@@ -276,7 +439,15 @@ impl Server {
                     let chat = convo.get("chat").and_then(Value::as_str).unwrap_or("").to_string();
                     let empty_items = convo.get("items").and_then(Value::as_array).map(|a| a.is_empty()).unwrap_or(true);
                     if !chat.is_empty() && empty_items {
-                        if let Some(ext) = shared.ext_convos.get(&chat) {
+                        if let Some(path) = resolve_agy_transcript(shared, &chat) {
+                            let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                            shared.watched_transcript = (chat.clone(), size);
+                            let items = read_agy_transcript(&path);
+                            if !items.is_empty() {
+                                convo.insert("items".into(), Value::Array(items));
+                                convo.insert("note".into(), Value::String(String::new()));
+                            }
+                        } else if let Some(ext) = shared.ext_convos.get(&chat) {
                             if !ext.is_empty() {
                                 convo.insert("items".into(), Value::Array(ext.clone()));
                                 convo.insert("note".into(), Value::String(String::new()));
@@ -406,25 +577,37 @@ impl Server {
                 if id.is_empty() {
                     return send(stream, 400, b"no id", plain);
                 }
+                let mut shared = self.shared.lock().unwrap();
+                let prev_tp = shared.sessions.get(&id).map(|s| s.transcript_path.clone()).unwrap_or_default();
+                let prev_hc = shared.sessions.get(&id).map(|s| s.hook_controlled).unwrap_or(false);
+                let given_tp = text(body.get("transcriptPath"), 500);
                 let now = Session {
                     id: id.clone(),
                     label: text(body.get("label"), 160),
                     model: text(body.get("model"), 80),
                     cwd: text(body.get("cwd"), 400),
+                    transcript_path: if given_tp.is_empty() { prev_tp } else { given_tp },
+                    hook_controlled: body.get("hookControlled") == Some(&Value::Bool(true)) || prev_hc,
                     active: body.get("active").and_then(Value::as_f64).unwrap_or(0.0),
                     claimed: body.get("claimed").and_then(Value::as_f64).unwrap_or(0.0),
                     seen: now_ms(),
                 };
-                let mut shared = self.shared.lock().unwrap();
                 let changed = match shared.sessions.get(&id) {
-                    Some(b) => b.label != now.label || b.model != now.model || b.active != now.active || b.claimed != now.claimed,
+                    Some(b) => {
+                        b.label != now.label
+                            || b.model != now.model
+                            || b.active != now.active
+                            || b.claimed != now.claimed
+                            || b.hook_controlled != now.hook_controlled
+                    }
                     None => true,
                 };
                 shared.sessions.insert(id.clone(), now);
                 if changed && shared.state.is_some() {
                     self.broadcast(&mut shared);
                 }
-                let waiting = shared.inbox.remove(&id).unwrap_or_default();
+                let peek = body.get("peek") == Some(&Value::Bool(true));
+                let waiting = if peek { Vec::new() } else { shared.inbox.remove(&id).unwrap_or_default() };
                 drop(shared);
                 send_json(stream, &json!({ "ok": true, "runs": waiting, "version": self.version, "host": self.host }));
             }
@@ -587,13 +770,32 @@ fn main() {
     let _ = fs::write(dir.join("live.json"), json!({ "port": port, "token": token, "pid": std::process::id() }).to_string());
     emit(&json!({ "type": "listening", "port": port }));
 
-    // A session that stopped checking in leaves the page's list.
+    // A session that stopped checking in leaves the page's list, and an open
+    // Antigravity transcript refreshes live when new lines arrive.
     let watcher = server.clone();
     thread::spawn(move || loop {
         thread::sleep(Duration::from_secs(3));
         let mut shared = watcher.shared.lock().unwrap();
         let listed = shared.sessions.len();
-        if Server::live_sessions(&mut shared).len() != listed && shared.state.is_some() {
+        let mut dirty = Server::live_sessions(&mut shared).len() != listed;
+        if !dirty {
+            if let Some(chat) = shared
+                .state
+                .as_ref()
+                .and_then(|st| st.get("convo"))
+                .and_then(|c| c.get("chat"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+            {
+                if let Some(path) = resolve_agy_transcript(&shared, &chat) {
+                    let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                    if shared.watched_transcript.0 != chat || shared.watched_transcript.1 != size {
+                        dirty = true;
+                    }
+                }
+            }
+        }
+        if dirty && shared.state.is_some() {
             watcher.broadcast(&mut shared);
         }
     });

@@ -13,6 +13,7 @@ const HOME = homedir()
 const SKILL_SRC = join(ROOT, 'skills', 'agent-flow', 'SKILL.md')
 const MCP_SERVER = join(ROOT, 'server', 'mcp-server.mjs')
 const MCP_SERVER_POSIX = MCP_SERVER.replace(/\\/g, '/')
+const AGY_HOOK_POSIX = join(ROOT, 'hooks', 'agy-hook.mjs').replace(/\\/g, '/')
 
 function backupOnce(file) {
   if (!existsSync(file)) return
@@ -62,6 +63,23 @@ function upsertCodexToml(file) {
   return `Codex: MCP -> ${file}`
 }
 
+function upsertAntigravityHooks(file) {
+  mkdirSync(dirname(file), { recursive: true })
+  let data = {}
+  if (existsSync(file)) {
+    backupOnce(file)
+    try { data = JSON.parse(readFileSync(file, 'utf8')) } catch { data = {} }
+  }
+  const handler = { type: 'command', command: `node "${AGY_HOOK_POSIX}"`, timeout: 10 }
+  data['agent-flow'] = {
+    SessionStart: [handler],
+    PreInvocation: [handler],
+    Stop: [handler],
+  }
+  writeFileSync(file, JSON.stringify(data, null, 2) + '\n', 'utf8')
+  return `Antigravity: hooks -> ${file}`
+}
+
 const results = []
 
 // 1. Shared ~/.agents/skills (read by Antigravity, dsh, OpenCode, etc.)
@@ -70,7 +88,7 @@ results.push(installSkill(join(HOME, '.agents', 'skills'), 'Shared (.agents)'))
 // 2. Claude Code
 results.push(installSkill(join(HOME, '.claude', 'skills'), 'Claude Code'))
 
-// 3. Antigravity (~/.gemini/config/skills + mcp_config.json)
+// 3. Antigravity (~/.gemini/config/skills + mcp_config.json + hooks.json)
 if (existsSync(join(HOME, '.gemini', 'config'))) {
   results.push(installSkill(join(HOME, '.gemini', 'config', 'skills'), 'Antigravity'))
   results.push(
@@ -81,6 +99,7 @@ if (existsSync(join(HOME, '.gemini', 'config'))) {
       'Antigravity',
     ),
   )
+  results.push(upsertAntigravityHooks(join(HOME, '.gemini', 'config', 'hooks.json')))
 }
 
 // 4. Codex (~/.codex/skills + config.toml)

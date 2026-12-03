@@ -54,7 +54,7 @@ const inbox = new Map()
 function liveSessions() {
   const now = Date.now()
   for (const [id, s] of sessions) if (now - s.seen > SESSION_GONE_MS) sessions.delete(id)
-  return [...sessions.values()].map(({ id, label, model, cwd, active, claimed }) => ({ id, label, model, cwd, active, claimed }))
+  return [...sessions.values()].map(({ id, label, model, cwd, active, claimed, hookControlled }) => ({ id, label, model, cwd, active, claimed, hookControlled: !!hookControlled }))
 }
 
 function withSessions() {
@@ -197,11 +197,12 @@ async function handle(req, res, port) {
       const id = text(body.id, 200)
       if (id === '') return send(res, 400, 'no id')
       const before = sessions.get(id)
-      const now = { id, label: text(body.label, 160), model: text(body.model, 80), cwd: text(body.cwd, 400), active: Number(body.active) || 0, claimed: Number(body.claimed) || 0, seen: Date.now() }
+      const now = { id, label: text(body.label, 160), model: text(body.model, 80), cwd: text(body.cwd, 400), hookControlled: body.hookControlled === true || !!before?.hookControlled, active: Number(body.active) || 0, claimed: Number(body.claimed) || 0, seen: Date.now() }
       sessions.set(id, now)
-      if (!before || before.label !== now.label || before.model !== now.model || before.active !== now.active || before.claimed !== now.claimed) broadcast()
-      const waiting = inbox.get(id) ?? []
-      inbox.delete(id)
+      if (!before || before.label !== now.label || before.model !== now.model || before.active !== now.active || before.claimed !== now.claimed || before.hookControlled !== now.hookControlled) broadcast()
+      const peek = body.peek === true
+      const waiting = peek ? [] : (inbox.get(id) ?? [])
+      if (!peek) inbox.delete(id)
       return json({ ok: true, runs: waiting, version: VERSION, host: config.host ?? null })
     }
     if (url.pathname === '/api/deliver') {

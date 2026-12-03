@@ -389,10 +389,26 @@ const transcriptPaths = new Map<string, string>()
 
 const parentOf = (path: string) => path.replace(/[\\/][^\\/]*$/, '')
 
-/** A chat's transcript: this chat's own, or one named by the chat's id beside it. */
+/** A chat's transcript: this chat's own, one named by the chat's id beside it, or an Antigravity transcript. */
 async function transcriptOf($: $, chat: string): Promise<string> {
   const known = transcriptPaths.get(chat)
   if (known !== undefined) return known
+  const storedMap = await $.store.get('transcripts').catch(() => undefined)
+  if (isRecord(storedMap) && typeof storedMap[chat] === 'string' && storedMap[chat] !== '') {
+    const p = storedMap[chat]
+    if (await $.fs.exists(p).catch(() => false)) {
+      transcriptPaths.set(chat, p)
+      return p
+    }
+  }
+  const home = ((await $.env.get('USERPROFILE').catch(() => undefined)) || (await $.env.get('HOME').catch(() => undefined)) || '').replace(/\\/g, '/')
+  if (home !== '') {
+    const agyPath = `${home}/.gemini/antigravity/brain/${chat}/.system_generated/logs/transcript.jsonl`
+    if (await $.fs.exists(agyPath).catch(() => false)) {
+      transcriptPaths.set(chat, agyPath)
+      return agyPath
+    }
+  }
   const own = (await within($, () => $.session.info(), undefined))?.transcriptPath ?? ''
   if (own === '') return ''
   if (chat === sessionId) {

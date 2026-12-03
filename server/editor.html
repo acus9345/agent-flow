@@ -3649,9 +3649,11 @@ function renderChats() {
   shownChat = v
   const curSess = ((S && S.sessions) || []).find(x => x.id === v)
   const extHost = isExternalSession(v)
-  el('task').placeholder = extHost
-    ? `Separate headless ${curSess.model} CLI run (type in ${curSess.model} directly to use that chat's history)`
-    : 'Task, e.g. add a --verbose flag'
+  el('task').placeholder = curSess && curSess.hookControlled
+    ? `Queue task for this Antigravity chat (delivers via hook on next turn)`
+    : extHost
+      ? `Separate headless ${curSess.model} CLI run (type in ${curSess.model} directly to use that chat's history)`
+      : 'Task, e.g. add a --verbose flag'
   const list = el('chatList'), chats = chatList()
   const key = chats.map(s => s.id + ':' + chatName(s)).join('|') + '/' + v
   if (list.dataset.key === key) return
@@ -4974,7 +4976,7 @@ if (window.__agentFlowApp && window.ipc) {
 
 function isExternalSession(id) {
   const s = ((S && S.sessions) || []).find(x => x.id === id)
-  return !!(s && s.model && !/claude|opus|sonnet|haiku|fable/i.test(s.model))
+  return !!(s && !s.hookControlled && s.model && !/claude|opus|sonnet|haiku|fable/i.test(s.model))
 }
 function run() {
   const task = el('task').value.trim()

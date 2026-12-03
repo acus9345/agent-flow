@@ -86,20 +86,43 @@ function saveMcpSession(sess) {
 
 function savedClientSessions() {
   const store = readStore()
+  const byId = new Map()
+  if (clientSlug === 'antigravity') {
+    const agy = store.agySessions && typeof store.agySessions === 'object' ? store.agySessions : {}
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000
+    for (const s of Object.values(agy)) {
+      if (!s || typeof s !== 'object' || typeof s.id !== 'string' || !s.id) continue
+      const updated = Number(s.updatedAt || s.active || 0)
+      if (updated > 0 && updated < cutoff) continue
+      byId.set(s.id, {
+        id: s.id,
+        label: typeof s.label === 'string' && s.label ? s.label : s.id,
+        model: typeof s.model === 'string' && s.model ? s.model : clientLabel,
+        cwd: typeof s.cwd === 'string' ? s.cwd : process.cwd(),
+        transcriptPath: typeof s.transcriptPath === 'string' ? s.transcriptPath : '',
+        client: 'antigravity',
+        claimed: typeof s.claimed === 'number' ? s.claimed : 0,
+        hookControlled: true,
+      })
+    }
+  }
   const raw = store.mcpSessions && typeof store.mcpSessions === 'object' ? store.mcpSessions : {}
-  const list = []
   for (const s of Object.values(raw)) {
     if (!s || typeof s !== 'object' || typeof s.id !== 'string' || !s.id) continue
     if (s.client && s.client !== clientSlug) continue
-    list.push({
+    if (byId.has(s.id)) continue
+    byId.set(s.id, {
       id: s.id,
       label: typeof s.label === 'string' && s.label ? s.label : s.id,
+      model: typeof s.model === 'string' && s.model ? s.model : clientLabel,
       cwd: typeof s.cwd === 'string' ? s.cwd : process.cwd(),
+      transcriptPath: typeof s.transcriptPath === 'string' ? s.transcriptPath : '',
       client: s.client || clientSlug,
       claimed: typeof s.claimed === 'number' ? s.claimed : Date.now(),
+      hookControlled: s.hookControlled === true,
     })
   }
-  return list
+  return [...byId.values()]
 }
 
 async function postProgress(cfg, chat, step, status, note) {
@@ -175,8 +198,11 @@ async function postHello(cfg, sess) {
       body: JSON.stringify({
         id: sess.id,
         label: sess.label,
-        model: clientLabel,
+        model: sess.model || clientLabel,
         cwd: sess.cwd,
+        transcriptPath: sess.transcriptPath || '',
+        hookControlled: sess.hookControlled === true,
+        peek: sess.hookControlled === true,
         active: Date.now(),
         claimed: sess.claimed,
       }),
@@ -184,7 +210,7 @@ async function postHello(cfg, sess) {
     })
     if (!res.ok) return false
     const data = await res.json().catch(() => null)
-    if (data && Array.isArray(data.runs) && data.runs.length) dispatchIncomingRuns(sess, data.runs)
+    if (!sess.hookControlled && data && Array.isArray(data.runs) && data.runs.length) dispatchIncomingRuns(sess, data.runs)
     return true
   } catch {
     return false

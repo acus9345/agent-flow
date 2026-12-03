@@ -5,13 +5,14 @@
 // the exact same store and editor UI.
 import { createServer } from 'node:http'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 
 const { detectLocalAgents, discoverLocalModels, runLocalAgent } = await import('../cli/run-local.mjs')
+const { itemsFrom, slim, splitBack } = await import('../hooks/transcript.ts')
 const {
   advisorsOf,
   applyOp,
@@ -145,6 +146,36 @@ function appendExtMsg(chatId, role, text) {
   extConvos.set(chatId, list)
 }
 
+function resolveTranscriptPath(chatId) {
+  const live = liveSessions.get(chatId)
+  if (live?.transcriptPath && existsSync(live.transcriptPath)) return live.transcriptPath
+  const fromStore = store.transcripts && typeof store.transcripts === 'object' ? store.transcripts[chatId] : ''
+  if (typeof fromStore === 'string' && fromStore && existsSync(fromStore)) return fromStore
+  const agy = join(HOME, '.gemini', 'antigravity', 'brain', chatId, '.system_generated', 'logs', 'transcript.jsonl')
+  if (existsSync(agy)) return agy
+  return ''
+}
+
+function readTranscriptItems(chatId) {
+  const p = resolveTranscriptPath(chatId)
+  if (!p) return null
+  try {
+    const size = statSync(p).size
+    const maxBytes = 2_000_000
+    const start = Math.max(0, size - maxBytes)
+    const len = size - start
+    if (len <= 0) return []
+    const fd = openSync(p, 'r')
+    const buf = Buffer.alloc(len)
+    try { readSync(fd, buf, 0, len, start) } finally { closeSync(fd) }
+    const part = splitBack(buf.toString('utf8'), '', start === 0)
+    const entries = part.lines.map(slim).filter(e => e !== undefined)
+    return itemsFrom(entries).slice(-140)
+  } catch {
+    return null
+  }
+}
+
 function buildStandaloneRunPrompt(flow, chatId, task, from = '') {
   const cli = `node "${join(ROOT, 'cli', 'af.mjs')}" --chat "${chatId}"`
   const guide = join(ROOT, 'cli', 'GUIDE.md')
@@ -264,12 +295,16 @@ function buildState() {
     sessions,
     removedChats: [],
     convo: openConvoChat
-      ? {
-          chat: openConvoChat,
-          items: extConvos.get(openConvoChat) ?? [],
-          hasMore: false,
-          note: (extConvos.get(openConvoChat) ?? []).length ? '' : 'Messages sent through Agent Flow to this chat appear here.',
-        }
+      ? (() => {
+          const fromDisk = readTranscriptItems(openConvoChat)
+          const items = fromDisk && fromDisk.length ? fromDisk : (extConvos.get(openConvoChat) ?? [])
+          return {
+            chat: openConvoChat,
+            items,
+            hasMore: false,
+            note: items.length ? '' : 'Messages sent through Agent Flow to this chat appear here.',
+          }
+        })()
       : null,
     run: runs.get(viewing) ?? emptyRun(),
     designing: null,
@@ -334,6 +369,7 @@ function handleOp(raw, rev) {
     store = readStore()
     if (store.chats && typeof store.chats === 'object') delete store.chats[raw.session]
     if (store.mcpSessions && typeof store.mcpSessions === 'object') delete store.mcpSessions[raw.session]
+    if (store.agySessions && typeof store.agySessions === 'object') delete store.agySessions[raw.session]
     delete store[`flow:${raw.session}`]
     liveSessions.delete(raw.session)
     inbox.delete(raw.session)
@@ -506,18 +542,22 @@ const server = createServer((req, res) => {
         const b = JSON.parse(body || '{}')
         const id = typeof b.id === 'string' ? b.id.trim().slice(0, 200) : ''
         if (!id) { res.writeHead(400); res.end('no id'); return }
+        const prev = liveSessions.get(id)
         const s = {
           id,
-          label: typeof b.label === 'string' && b.label.trim() ? b.label.trim().slice(0, 160) : id,
-          model: typeof b.model === 'string' ? b.model.trim().slice(0, 80) : '',
-          cwd: typeof b.cwd === 'string' ? b.cwd.trim().slice(0, 400) : '',
+          label: typeof b.label === 'string' && b.label.trim() ? b.label.trim().slice(0, 160) : (prev?.label || id),
+          model: typeof b.model === 'string' ? b.model.trim().slice(0, 80) : (prev?.model || ''),
+          cwd: typeof b.cwd === 'string' ? b.cwd.trim().slice(0, 400) : (prev?.cwd || ''),
+          transcriptPath: typeof b.transcriptPath === 'string' && b.transcriptPath.trim() ? b.transcriptPath.trim().slice(0, 500) : (prev?.transcriptPath || ''),
+          hookControlled: b.hookControlled === true || prev?.hookControlled === true,
           active: typeof b.active === 'number' ? b.active : Date.now(),
           claimed: typeof b.claimed === 'number' ? b.claimed : Date.now(),
           seen: Date.now(),
         }
         liveSessions.set(id, s)
-        const waiting = inbox.get(id) ?? []
-        if (waiting.length) inbox.delete(id)
+        const peek = b.peek === true
+        const waiting = peek ? [] : (inbox.get(id) ?? [])
+        if (!peek && waiting.length) inbox.delete(id)
         broadcast()
         res.writeHead(200, { 'content-type': 'application/json' })
         res.end(JSON.stringify({ ok: true, runs: waiting, version: 0 }))

@@ -35,18 +35,33 @@ const TOOL_TEXT = 140
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const s = (v: unknown) => (typeof v === 'string' ? v : '')
 const clip = (t: string, max: number) => (t.length > max ? `${t.slice(0, max)}…` : t)
-const timeOf = (e: Record<string, unknown>) => Date.parse(s(e.timestamp)) || 0
+const timeOf = (e: Record<string, unknown>) => Date.parse(s(e.timestamp) || s(e.created_at)) || 0
+
+/** Strips Antigravity's XML wrapper tags from USER_INPUT content. */
+function cleanAntigravityUser(text: string): string {
+  let t = text
+  const m = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i.exec(t)
+  if (m && m[1] !== undefined) t = m[1]
+  t = t
+    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, '')
+    .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?<\/USER_SETTINGS_CHANGE>/gi, '')
+    .trim()
+  return t
+}
 
 /** A tool call's one line: the command, file, pattern or query it was given. */
 function toolLine(name: string, input: unknown): string {
   if (!isObj(input)) return ''
-  const pick = ['description', 'command', 'file_path', 'path', 'pattern', 'url', 'query', 'prompt', 'skill', 'action']
+  const pick = ['toolSummary', 'focus', 'description', 'command', 'CommandLine', 'file_path', 'Path', 'path', 'pattern', 'url', 'query', 'prompt', 'skill', 'action']
   for (const k of pick) {
     const v = input[k]
-    if (typeof v === 'string' && v.trim() !== '') return clip(v.trim().split('\n')[0] ?? '', TOOL_TEXT)
+    if (typeof v === 'string' && v.trim() !== '') {
+      const cleaned = v.trim().replace(/^"(.*)"$/, '$1')
+      return clip(cleaned.split('\n')[0] ?? '', TOOL_TEXT)
+    }
   }
   const first = Object.values(input).find(v => typeof v === 'string') as string | undefined
-  return clip((first ?? '').split('\n')[0] ?? '', TOOL_TEXT)
+  return clip((first ?? '').replace(/^"(.*)"$/, '$1').split('\n')[0] ?? '', TOOL_TEXT)
 }
 
 /** The text of a tool result's content, which is a string or a list of blocks. */
@@ -91,6 +106,37 @@ export function itemsFrom(entries: readonly unknown[], sidechain = false): Convo
     if (!isObj(raw)) continue
     if (raw.isSidechain === true && !sidechain) continue
     const at = timeOf(raw)
+    // Antigravity transcript entries (USER_INPUT / PLANNER_RESPONSE).
+    if (raw.type === 'USER_INPUT') {
+      const text = cleanAntigravityUser(s(raw.content))
+      if (text !== '') {
+        const r = relayed(text)
+        items.push({ kind: 'user', at, text: clip(r?.text ?? text, TEXT_MAX), images: 0, ...(r ? { to: r.to } : {}) })
+        work = undefined
+      }
+      continue
+    }
+    if (raw.type === 'PLANNER_RESPONSE') {
+      if (Array.isArray(raw.tool_calls) && raw.tool_calls.length > 0) {
+        for (const tc of raw.tool_calls) {
+          if (!isObj(tc)) continue
+          const name = s(tc.name)
+          if (!name) continue
+          if (work === undefined) {
+            work = { kind: 'work', at, end: at, tools: [] }
+            items.push(work)
+          }
+          work.tools.push({ name: name.replace(/^mcp_[^_]+_/, ''), text: toolLine(name, tc.args) })
+          work.end = Math.max(work.end, at)
+        }
+      }
+      const text = s(raw.content).trim()
+      if (text !== '') {
+        items.push({ kind: 'text', at, text: clip(text, TEXT_MAX) })
+        work = undefined
+      }
+      continue
+    }
     const msg = isObj(raw.message) ? raw.message : undefined
     if (raw.type === 'user' && msg !== undefined) {
       if (raw.isMeta === true) continue
@@ -216,7 +262,26 @@ export function slim(line: string): unknown {
   } catch {
     return undefined
   }
-  if (!isObj(e) || (e.type !== 'user' && e.type !== 'assistant') || !isObj(e.message)) return undefined
+  if (!isObj(e)) return undefined
+  // Antigravity transcript line (USER_INPUT / PLANNER_RESPONSE).
+  if (e.type === 'USER_INPUT' && typeof e.content === 'string') {
+    const clean = cleanAntigravityUser(e.content)
+    return clean ? { type: 'USER_INPUT', created_at: e.created_at, content: clip(clean, TEXT_MAX) } : undefined
+  }
+  if (e.type === 'PLANNER_RESPONSE') {
+    const content = typeof e.content === 'string' ? clip(e.content.trim(), TEXT_MAX) : ''
+    const tool_calls = Array.isArray(e.tool_calls)
+      ? e.tool_calls.flatMap(tc => (isObj(tc) && typeof tc.name === 'string' ? [{ name: tc.name, args: { x: toolLine(tc.name, tc.args) } }] : []))
+      : []
+    if (!content && tool_calls.length === 0) return undefined
+    return {
+      type: 'PLANNER_RESPONSE',
+      created_at: e.created_at,
+      ...(content ? { content } : {}),
+      ...(tool_calls.length ? { tool_calls } : {}),
+    }
+  }
+  if ((e.type !== 'user' && e.type !== 'assistant') || !isObj(e.message)) return undefined
   const content = e.message.content
   const small = Array.isArray(content)
     ? content.flatMap(c => {
