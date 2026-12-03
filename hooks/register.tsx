@@ -1077,7 +1077,7 @@ async function onEditorOp($: $, raw: Record<string, unknown>, rev: number): Prom
       : type !== ''
         ? `if it is not running yet, start it as agent type ${type} with the name "${name}"; if it is, resume it with SendMessage`
         : 'resume it with SendMessage'
-    const text = name === '' || name === 'Claude'
+    const text = name === '' || name === 'Claude' || name === 'Main agent'
       ? typed + attached
       : `@${name}: ${typed}${attached}\n\n(agent-flow: pass this message to ${name} word for word; ${how}. Then show me its reply.)`
     if (chat === sessionId) await $.prompt.submit({ text, asUser: true }).catch(err => setNotice($, `Couldn't send it: ${errorText(err)}`))

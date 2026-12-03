@@ -11,8 +11,9 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 
-const { discoverLocalModels } = await import('../cli/run-local.mjs')
+const { detectLocalAgents, discoverLocalModels, runLocalAgent } = await import('../cli/run-local.mjs')
 const {
+  advisorsOf,
   applyOp,
   EFFORTS,
   emptyRun,
@@ -22,11 +23,14 @@ const {
   MODELS,
   nodeTags,
   normalizeFlow,
+  ordered,
   parseOp,
   PAYLOADS,
+  reportsOf,
   RUNNERS,
   SQUAD_TEMPLATES,
   stepNumbers,
+  teamOf,
   WHEN_PRESETS,
   whoLabel,
 } = await import('../hooks/flow.ts')
@@ -127,7 +131,56 @@ let catalogModels = discoverLocalModels()
 let notice = ''
 const runs = new Map()
 const liveSessions = new Map()
+const inbox = new Map()
 const undoStack = []
+
+function buildStandaloneRunPrompt(flow, chatId, task, from = '') {
+  const cli = `node "${join(ROOT, 'cli', 'af.mjs')}" --chat "${chatId}"`
+  const guide = join(ROOT, 'cli', 'GUIDE.md')
+  const no = stepNumbers(flow)
+  const steps = ordered(flow)
+  const lines = steps.map(n => {
+    const tag = no.has(n.id) ? `#${no.get(n.id)}` : 'off'
+    const bits = [n.kind]
+    if (n.kind === 'subagent') bits.push(`${n.runner && n.runner !== 'claude' ? `${n.runner}:` : ''}${n.model}${n.effort ? ` ${n.effort}` : ''}${n.readOnly ? ', read-only' : ', can edit'}`)
+    if (n.kind === 'squad') {
+      const q = flow.squads.find(x => x.id === n.squad)
+      if (q) bits.push(`squad ${q.id}: ${teamOf(q, n).map(i => q.agents[i]?.name).join(', ')}`)
+    }
+    const advs = advisorsOf(flow, n).map(a => `${a.advisor.title}${a.when ? ` (${a.when})` : ''}`)
+    const reps = reportsOf(flow, n).map(r => `${r.report.title}${r.when ? ` (${r.when})` : ''}`)
+    return `- ${tag} [${n.id}] "${n.title}" (${bits.join('; ')})${n.task.trim() ? `: ${n.task.trim()}` : ''}${advs.length ? ` | Advisor: ${advs.join(', ')}` : ''}${reps.length ? ` | Report to: ${reps.join(', ')}` : ''}`
+  })
+  const extras = Array.isArray(flow.extraModels) && flow.extraModels.length ? `, plus enabled cross-agent models: ${flow.extraModels.join(', ')}` : ''
+  const autoBlock = flow.auto
+    ? `\n\nAuto mode is ON — REQUIRED:\n- Actively reshape the workflow on the canvas BEFORE executing and whenever the plan shifts using \`${cli} <command>\` (read ${guide} first).\n- Create/update squads and tailor every member/subagent prompt, model (any model in the selector: opus, sonnet, haiku, fable, inherit${extras}), effort, runner, tools, and skills to this task.\n- Use conditional ("if") next wires, bounded retry loop wires, ask (advisor) wires, report wires, and block merge/ungroup/save; run \`arrange\` after reshaping.\n- Report live step progress via \`flow_step\` (or \`${cli} step <id> running|done|failed|skipped --note "..."\`), and report whole-workflow \`done\` at the end.`
+    : `\n\nFollow the workflow steps above in order and report progress for each step via \`flow_step\` (or \`${cli} step <id> running|done|failed|skipped --note "..."\`), then whole-workflow \`done\` at the end.`
+  const resume = from ? `\n\nStart at step [${from}] and skip earlier steps.` : ''
+  return `Task:\n${task}\n\nWorkflow (chat ${chatId}):\n${lines.length ? lines.join('\n') : '(No steps yet.)'}${resume}${autoBlock}`
+}
+
+function runDirectFallback(chatId, item) {
+  const ready = detectLocalAgents().find(a => a.headless && ['antigravity', 'claude', 'codex'].includes(a.id)) || detectLocalAgents().find(a => a.headless)
+  if (!ready) {
+    runs.set(chatId, markRun(runs.get(chatId) ?? emptyRun(), 'failed', 'No headless local coding agent CLI found on PATH.'))
+    broadcast()
+    return
+  }
+  runs.set(chatId, { ...(runs.get(chatId) ?? emptyRun()), task: item.task, isActive: true, note: `Running in ${ready.label}…` })
+  broadcast()
+  void runLocalAgent({
+    runner: ready.id,
+    prompt: item.text,
+    model: item.model || '',
+    effort: item.effort || '',
+    conversationId: ready.id === 'antigravity' ? chatId : '',
+    cwd: process.cwd(),
+  }).then(res => {
+    const firstLine = (res.stdout || res.stderr || '').split(/\r?\n/).find(l => l.trim()) || ''
+    runs.set(chatId, markRun(runs.get(chatId) ?? emptyRun(), res.ok ? 'done' : 'failed', firstLine.slice(0, 180) || (res.ok ? 'Done' : `Exited with code ${res.code}`)))
+    broadcast()
+  })
+}
 const redoStack = []
 const clients = new Set()
 
@@ -267,6 +320,47 @@ function handleOp(raw, rev) {
     broadcast()
     return
   }
+  if (raw.op === 'run') {
+    const files = (Array.isArray(raw.files) ? raw.files : []).filter(f => typeof f === 'string' && f).slice(0, 20)
+    const typed = typeof raw.task === 'string' ? raw.task.trim() : ''
+    if (!typed && !files.length) return
+    const task = files.length ? `${typed}\n\nAttached files:\n${files.map(f => `- ${f}`).join('\n')}` : typed
+    const from = typeof raw.from === 'string' ? raw.from : ''
+    const targets = (Array.isArray(raw.targets) ? raw.targets : [])
+      .filter(t => t && typeof t === 'object' && typeof t.id === 'string' && t.id)
+      .map(t => ({ id: t.id, model: typeof t.model === 'string' ? t.model : '', effort: typeof t.effort === 'string' ? t.effort : '' }))
+    const list = targets.length ? targets : [{ id: viewing, model: '', effort: '' }]
+    for (const t of list) {
+      const targetFlow = loadFlow(t.id)
+      const text = buildStandaloneRunPrompt(targetFlow, t.id, task, from)
+      const item = { task: typed, text, model: t.model, effort: t.effort, from, plain: false }
+      runs.set(t.id, { ...emptyRun(), task: typed, isActive: true, from, note: 'Queued: delivering to agent…' })
+      if (liveSessions.has(t.id)) {
+        const q = inbox.get(t.id) ?? []
+        q.push(item)
+        inbox.set(t.id, q)
+      } else {
+        runDirectFallback(t.id, item)
+      }
+    }
+    broadcast()
+    return
+  }
+  if (raw.op === 'say') {
+    const chat = typeof raw.session === 'string' && raw.session ? raw.session : viewing
+    const typed = typeof raw.text === 'string' ? raw.text.trim() : ''
+    if (!typed) return
+    const item = { task: typed, text: typed, model: '', effort: '', from: '', plain: true }
+    if (liveSessions.has(chat)) {
+      const q = inbox.get(chat) ?? []
+      q.push(item)
+      inbox.set(chat, q)
+    } else {
+      runDirectFallback(chat, item)
+    }
+    broadcast()
+    return
+  }
   if (raw.op === 'undo' || raw.op === 'redo') {
     const from = raw.op === 'undo' ? undoStack : redoStack
     const to = raw.op === 'undo' ? redoStack : undoStack
@@ -377,9 +471,11 @@ const server = createServer((req, res) => {
           seen: Date.now(),
         }
         liveSessions.set(id, s)
+        const waiting = inbox.get(id) ?? []
+        if (waiting.length) inbox.delete(id)
         broadcast()
         res.writeHead(200, { 'content-type': 'application/json' })
-        res.end(JSON.stringify({ ok: true, runs: [], version: 0 }))
+        res.end(JSON.stringify({ ok: true, runs: waiting, version: 0 }))
       } catch {
         res.writeHead(400)
         res.end('bad json')

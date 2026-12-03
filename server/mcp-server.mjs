@@ -59,6 +59,51 @@ function ensureSessionIdentity(customChat, customLabel, customCwd) {
   return { id: mcpSessionId, label: mcpSessionLabel, cwd, claimed: mcpClaimedAt }
 }
 
+async function postProgress(cfg, chat, step, status, note) {
+  if (!cfg?.token || !chat) return
+  try {
+    await fetch(`http://127.0.0.1:${cfg.port}/api/op`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-flow-token': cfg.token },
+      body: JSON.stringify({ op: { op: 'progress', from: chat, step, status, note, external: true } }),
+      signal: AbortSignal.timeout(2000),
+    })
+  } catch {}
+}
+
+let runningQueue = Promise.resolve()
+function dispatchIncomingRuns(runs) {
+  if (!Array.isArray(runs) || !runs.length) return
+  const runner = ['claude', 'antigravity', 'codex', 'opencode', 'dsh', 'cursor', 'zcode'].includes(clientSlug) ? clientSlug : 'claude'
+  for (const run of runs) {
+    const prompt = typeof run?.text === 'string' && run.text.trim() ? run.text.trim() : typeof run?.task === 'string' ? run.task.trim() : ''
+    if (!prompt) continue
+    runningQueue = runningQueue.then(async () => {
+      const cfg = getLiveConfig()
+      const chat = mcpSessionId
+      await postProgress(cfg, chat, '', 'running', `Running in ${clientLabel}…`)
+      const res = await runLocalAgent({
+        runner,
+        prompt,
+        model: typeof run?.model === 'string' ? run.model : '',
+        effort: typeof run?.effort === 'string' ? run.effort : '',
+        conversationId: runner === 'antigravity' ? chat : '',
+        cwd: mcpSessionCwd || process.cwd(),
+        timeoutMs: 600_000,
+      })
+      const liveCfg = getLiveConfig()
+      const firstLine = (res.stdout || res.stderr || '').split(/\r?\n/).find(l => l.trim()) || ''
+      await postProgress(
+        liveCfg,
+        chat,
+        '',
+        res.ok ? 'done' : 'failed',
+        firstLine.slice(0, 180) || (res.ok ? 'Done' : `Exited with code ${res.code}`),
+      )
+    }).catch(() => {})
+  }
+}
+
 async function postHello(cfg, sess) {
   if (!cfg?.token || !sess?.id) return false
   try {
@@ -75,7 +120,10 @@ async function postHello(cfg, sess) {
       }),
       signal: AbortSignal.timeout(1500),
     })
-    return res.ok
+    if (!res.ok) return false
+    const data = await res.json().catch(() => null)
+    if (data && Array.isArray(data.runs) && data.runs.length) dispatchIncomingRuns(data.runs)
+    return true
   } catch {
     return false
   }

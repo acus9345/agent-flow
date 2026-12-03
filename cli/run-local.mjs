@@ -213,12 +213,13 @@ export function discoverLocalModels({ refresh = false } = {}) {
 }
 
 /** Builds { command, args, stdin, shell } for running a one-shot prompt on a local agent. */
-function buildInvocation(info, { prompt, model, effort, readOnly }) {
+function buildInvocation(info, { prompt, model, effort, readOnly, conversationId = '' }) {
   const m = model && !/^(inherit|default|)$/i.test(model) ? model : ''
   const e = effort && /^(low|medium|high|xhigh|max)$/i.test(effort) ? effort.toLowerCase() : ''
   // Map Claude shorthand aliases only for Claude; pass explicit model ids straight through for other runtimes.
   const isClaudeAlias = /^(opus|sonnet|haiku|fable)$/i.test(m)
   const extModel = isClaudeAlias ? '' : m
+  const uuidOk = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(conversationId || '').trim())
 
   switch (info.id) {
     case 'claude': {
@@ -235,7 +236,9 @@ function buildInvocation(info, { prompt, model, effort, readOnly }) {
       return { command: info.path, args, stdin: prompt }
     }
     case 'antigravity': {
-      const args = ['-p', prompt]
+      const args = []
+      if (uuidOk) args.push('--conversation', String(conversationId).trim())
+      args.push('-p', prompt)
       if (extModel) args.push('--model', extModel)
       if (e) args.push('--effort', e)
       return { command: info.path, args, stdin: '' }
@@ -326,61 +329,68 @@ export function loadClaudeMemory(cwd = process.cwd()) {
 }
 
 /** Runs a one-shot prompt on a local coding agent and returns { ok, code, stdout, stderr }. */
-export function runLocalAgent({ runner = 'claude', prompt = '', system = '', model = '', effort = '', readOnly = false, claudeMemory = true, cwd = process.cwd(), timeoutMs = 300_000 }) {
+export async function runLocalAgent({ runner = 'claude', prompt = '', system = '', model = '', effort = '', readOnly = false, claudeMemory = true, conversationId = '', cwd = process.cwd(), timeoutMs = 300_000 }) {
   const info = resolveRunner(runner)
   if (!info.installed) {
-    return Promise.resolve({
+    return {
       ok: false,
       code: 127,
       stdout: '',
       stderr: `Local agent "${info.label}" is not installed or not found on PATH.`,
-    })
+    }
   }
   const claudeMem = claudeMemory && info.id !== 'claude' ? loadClaudeMemory(cwd) : ''
   const body = `${claudeMem}${readOnly ? 'IMPORTANT: Do not edit or write any files (read-only mode).\n\n' : ''}${prompt.trim()}`
   const fullPrompt = system.trim() ? `${system.trim()}\n\n${body}` : body
-  let inv
-  try {
-    inv = buildInvocation(info, { prompt: fullPrompt, model, effort, readOnly })
-  } catch (err) {
-    return Promise.resolve({ ok: false, code: 1, stdout: '', stderr: err instanceof Error ? err.message : String(err) })
+  const execOnce = convId => {
+    let inv
+    try {
+      inv = buildInvocation(info, { prompt: fullPrompt, model, effort, readOnly, conversationId: convId })
+    } catch (err) {
+      return Promise.resolve({ ok: false, code: 1, stdout: '', stderr: err instanceof Error ? err.message : String(err) })
+    }
+    return new Promise(resolve => {
+      const child = spawn(inv.command, inv.args, {
+        cwd,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      })
+      let stdout = ''
+      let stderr = ''
+      let done = false
+      const timer = setTimeout(() => {
+        if (done) return
+        done = true
+        try { child.kill() } catch {}
+        resolve({ ok: false, code: 124, stdout, stderr: (stderr ? stderr + '\n' : '') + `Timed out after ${Math.round(timeoutMs / 1000)}s` })
+      }, timeoutMs)
+
+      child.stdout.setEncoding('utf8')
+      child.stderr.setEncoding('utf8')
+      child.stdout.on('data', d => { stdout += d })
+      child.stderr.on('data', d => { stderr += d })
+      child.on('error', err => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        resolve({ ok: false, code: 1, stdout, stderr: err.message })
+      })
+      child.on('close', code => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        resolve({ ok: code === 0, code: code ?? 1, stdout: stdout.trim(), stderr: stderr.trim() })
+      })
+      if (inv.stdin) child.stdin.write(inv.stdin)
+      child.stdin.end()
+    })
   }
-
-  return new Promise(resolve => {
-    const child = spawn(inv.command, inv.args, {
-      cwd,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-    })
-    let stdout = ''
-    let stderr = ''
-    let done = false
-    const timer = setTimeout(() => {
-      if (done) return
-      done = true
-      try { child.kill() } catch {}
-      resolve({ ok: false, code: 124, stdout, stderr: (stderr ? stderr + '\n' : '') + `Timed out after ${Math.round(timeoutMs / 1000)}s` })
-    }, timeoutMs)
-
-    child.stdout.setEncoding('utf8')
-    child.stderr.setEncoding('utf8')
-    child.stdout.on('data', d => { stdout += d })
-    child.stderr.on('data', d => { stderr += d })
-    child.on('error', err => {
-      if (done) return
-      done = true
-      clearTimeout(timer)
-      resolve({ ok: false, code: 1, stdout, stderr: err.message })
-    })
-    child.on('close', code => {
-      if (done) return
-      done = true
-      clearTimeout(timer)
-      resolve({ ok: code === 0, code: code ?? 1, stdout: stdout.trim(), stderr: stderr.trim() })
-    })
-    if (inv.stdin) child.stdin.write(inv.stdin)
-    child.stdin.end()
-  })
+  const first = await execOnce(conversationId)
+  if (!first.ok && info.id === 'antigravity' && conversationId) {
+    // If resuming the active GUI conversation failed (e.g. locked or unavailable), fall back to a fresh headless turn.
+    return execOnce('')
+  }
+  return first
 }
 
 // ----------------------------------------------------------------------- CLI
