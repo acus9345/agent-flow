@@ -331,6 +331,8 @@ async function main() {
   const workspacePaths = Array.isArray(input.workspacePaths) ? input.workspacePaths.filter(p => typeof p === 'string' && p) : []
   const cwd = String(input.cwd || workspacePaths[0] || process.cwd()).trim()
   const transcriptPath = String(input.transcriptPath || '').trim()
+  // Ignore headless `agy -p` subagent CLI runs so they don't pollute the Chats sidebar.
+  if (/[\\/]antigravity-cli[\\/]/i.test(transcriptPath)) return emit({})
   const model = prettyModel(input.modelName)
   const userText = cleanUserInput(input.lastUserInput)
   const isSlashCmd = /^\/agent-flow(?:\s|$)/i.test(userText)
@@ -398,8 +400,13 @@ async function main() {
 
   const queuedRuns = Array.isArray(hello?.runs) ? hello.runs : []
 
+  const hookState = readJson(STATE_FILE, {})
+  const chatState = hookState[conversationId] && typeof hookState[conversationId] === 'object' ? hookState[conversationId] : {}
+
   // --- Stop hook: pull any queued Agent Flow task/message directly into this open chat ---
   if (event === 'Stop') {
+    hookState[conversationId] = { turnOpen: false, lastInput: userText, lastAt: now }
+    writeJson(STATE_FILE, hookState)
     if (canDrainOnStop && queuedRuns.length > 0) {
       const combined = formatQueuedRuns(queuedRuns)
       if (combined) {
@@ -415,9 +422,6 @@ async function main() {
   // --- PreInvocation hook: inject queued runs and/or "On send" workflow ---
   if (event === 'PreInvocation') {
     const injectSteps = []
-    const invocationNum = Number(input.invocationNum) || 1
-    const hookState = readJson(STATE_FILE, {})
-    const chatState = hookState[conversationId] && typeof hookState[conversationId] === 'object' ? hookState[conversationId] : {}
 
     if (queuedRuns.length > 0) {
       const combined = formatQueuedRuns(queuedRuns)
@@ -428,7 +432,7 @@ async function main() {
     }
 
     const flow = flowOf(store, conversationId)
-    const isFreshTurn = invocationNum <= 1 && (userText !== chatState.lastInput || now - (Number(chatState.lastAt) || 0) > 15_000)
+    const isFreshTurn = chatState.turnOpen !== true || (userText !== '' && userText !== chatState.lastInput)
 
     if (isSlashCmd && isFreshTurn) {
       const runMatch = /^run\s+([\s\S]+)$/i.exec(slashArgs)
@@ -436,12 +440,15 @@ async function main() {
         ? buildRunPrompt(flow, conversationId, runMatch[1])
         : `${antigravityRuntimeNote(conversationId)}\n\nThe user typed \`/agent-flow\`. Agent Flow is now attached to this Antigravity chat (\`${conversationId}\`) and opened at http://127.0.0.1:${cfg.port}. Briefly confirm it is connected (and mention their current workflow mode: ${flow.auto ? 'Auto' : 'Workflow'}, On send: ${flow.everyPrompt ? 'on' : 'off'}).`
       injectSteps.push({ systemMessage: { systemMessage: msg } })
-      hookState[conversationId] = { lastInput: userText, lastAt: now }
+      hookState[conversationId] = { turnOpen: true, lastInput: userText, lastAt: now }
       writeJson(STATE_FILE, hookState)
     } else if (flow.everyPrompt === true && isFreshTurn && queuedRuns.length === 0) {
       const ctx = buildEveryPromptContext(flow, conversationId)
       injectSteps.push({ systemMessage: { systemMessage: ctx } })
-      hookState[conversationId] = { lastInput: userText, lastAt: now }
+      hookState[conversationId] = { turnOpen: true, lastInput: userText, lastAt: now }
+      writeJson(STATE_FILE, hookState)
+    } else if (isFreshTurn) {
+      hookState[conversationId] = { turnOpen: true, lastInput: userText, lastAt: now }
       writeJson(STATE_FILE, hookState)
     }
 
