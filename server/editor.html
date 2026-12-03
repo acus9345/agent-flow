@@ -755,20 +755,22 @@
   .node.folded .widgets, .node.folded .summary { display: none; }
   .node.folded .head { padding-bottom: 9px; }
 
-  .row-f { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 24px; }
+  .row-f { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 24px; min-width: 0; }
   .row-f > span { color: var(--muted); white-space: nowrap; font-size: 12.5px; }
-  .row-f select { width: auto; min-width: 122px; padding: 3px 22px 3px 8px; font-size: 12.5px; }
+  .row-f select { width: auto; min-width: 122px; max-width: 164px; padding: 3px 22px 3px 8px; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; }
   .sqf select { min-width: 136px; }
   .shf input { font: 12px/1.4 var(--font-mono); }
   .area { display: flex; flex-direction: column; gap: 4px; }
   .area > span { color: var(--muted); font-size: 12.5px; }
   .area textarea { resize: none; min-height: 48px; overflow: hidden; font-size: 12.5px; }
   .parts { display: flex; flex-direction: column; gap: 6px; }
-  .part { display: flex; flex-direction: column; gap: 5px; padding: 7px; border: 1px solid var(--line-2); border-radius: 9px; background: #1d1d1d; }
-  .part-head { display: flex; gap: 5px; align-items: center; }
+  .part { display: flex; flex-direction: column; gap: 5px; padding: 7px; border: 1px solid var(--line-2); border-radius: 9px; background: #1d1d1d; min-width: 0; }
+  .part-head { display: flex; gap: 5px; align-items: center; min-width: 0; }
   .part-head input { flex: 1; min-width: 0; padding: 3px 7px; font-size: 12.5px; }
-  .part-head select { width: auto; padding: 3px 20px 3px 7px; font-size: 12px; }
   .part-head .x { width: 24px; height: 24px; padding: 0; color: var(--muted); flex: none; }
+  .part-meta { display: flex; gap: 5px; align-items: center; min-width: 0; }
+  .part-meta select[data-pf="model"] { flex: 1 1 0; min-width: 0; width: 0; padding: 3px 20px 3px 7px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+  .part-meta select[data-pf="effort"] { flex: 0 0 auto; width: auto; max-width: 92px; padding: 3px 20px 3px 7px; font-size: 12px; }
   .part textarea { resize: none; min-height: 34px; overflow: hidden; font-size: 12px; }
   .btn-row { display: flex; gap: 6px; }
   .btn-row button { flex: 1; font-size: 12.5px; }
@@ -2089,7 +2091,8 @@ function whoText(n) {
 }
 
 const MAX_PARTS = 12
-const PART_HTML = `<div class="part-head"><input type="text" data-pf="name" maxlength="40" placeholder="Name"><select data-pf="model"></select><select data-pf="effort" title="Effort"></select><button class="x" title="Remove">&times;</button></div>
+const PART_HTML = `<div class="part-head"><input type="text" data-pf="name" maxlength="40" placeholder="Name"><button class="x" title="Remove">&times;</button></div>
+  <div class="part-meta"><select data-pf="model"></select><select data-pf="effort" title="Effort"></select></div>
   <textarea data-pf="role" rows="1" placeholder="e.g. argue for the simplest fix"></textarea>`
 
 // The discussion's agents: rows rebuilt only when their number changes, so typing keeps its place.

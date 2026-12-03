@@ -1173,6 +1173,12 @@ async function onEditorOp($: $, raw: Record<string, unknown>, rev: number): Prom
         delete nextMcp[chat]
         await $.store.set('mcpSessions', nextMcp).catch(() => undefined)
       }
+      const rawAgy = await $.store.get('agySessions').catch(() => undefined)
+      if (isRecord(rawAgy) && chat in rawAgy) {
+        const nextAgy = { ...rawAgy }
+        delete nextAgy[chat]
+        await $.store.set('agySessions', nextAgy).catch(() => undefined)
+      }
       await $.store.delete(`flow:${chat}`).catch(() => undefined)
       viewFlows.delete(chat)
       otherRuns.delete(chat)
