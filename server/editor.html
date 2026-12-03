@@ -2899,16 +2899,22 @@ function agentEditor(q, a, i) {
   const runSel = box.querySelector('[data-af=runner]')
   for (const r of runnerList()) { const o = document.createElement('option'); o.value = r.value; o.textContent = r.label; runSel.appendChild(o) }
   runSel.value = a.runner || 'claude'
-  runSel.addEventListener('change', () => {
-    const val = runSel.value === 'claude' ? null : runSel.value
+  runSel.addEventListener('change', async () => {
+    const prev = a.runner || 'claude'
+    const next = runSel.value || 'claude'
+    if (!(await confirmRuntimeSwitch(prev, next, a.name))) { runSel.value = prev; return }
+    const val = next === 'claude' ? null : next
     sqSend({ op: 'squad-agent', action: 'patch', squad: q.id, index: i, set: { runner: val } }, () => {
       if (val === null) delete a.runner; else a.runner = val
     })
   })
   const sel = box.querySelector('[data-af=model]')
   fillModelSelect(sel, a.model, true)
-  sel.addEventListener('change', () => {
-    const r = selectedModelRunner(sel)
+  sel.addEventListener('change', async () => {
+    const prevModel = a.model
+    const prevRunner = a.runner || 'claude'
+    const r = selectedModelRunner(sel) || inferredRunner(sel.value, '')
+    if (!(await confirmRuntimeSwitch(prevRunner, r, a.name))) { sel.value = prevModel; return }
     const set = { model: sel.value, ...(r ? { runner: r === 'claude' ? null : r } : {}) }
     sqSend({ op: 'squad-agent', action: 'patch', squad: q.id, index: i, set }, () => {
       a.model = sel.value
@@ -3641,6 +3647,11 @@ function renderChats() {
     setTimeout(() => { camTouched = false; fit() }, 60)
   }
   shownChat = v
+  const curSess = ((S && S.sessions) || []).find(x => x.id === v)
+  const extHost = isExternalSession(v)
+  el('task').placeholder = extHost
+    ? `Separate headless ${curSess.model} CLI run (type in ${curSess.model} directly to use that chat's history)`
+    : 'Task, e.g. add a --verbose flag'
   const list = el('chatList'), chats = chatList()
   const key = chats.map(s => s.id + ':' + chatName(s)).join('|') + '/' + v
   if (list.dataset.key === key) return
@@ -3744,11 +3755,19 @@ function subEditor(n) {
   const runSel = box.querySelector('[data-sf=runner]')
   for (const r of runnerList()) { const o = document.createElement('option'); o.value = r.value; o.textContent = r.label; runSel.appendChild(o) }
   runSel.value = n.runner || 'claude'
-  runSel.addEventListener('change', () => patch(n.id, { runner: runSel.value === 'claude' ? null : runSel.value }))
+  runSel.addEventListener('change', async () => {
+    const prev = n.runner || 'claude'
+    const next = runSel.value || 'claude'
+    if (!(await confirmRuntimeSwitch(prev, next, n.title))) { runSel.value = prev; return }
+    patch(n.id, { runner: next === 'claude' ? null : next })
+  })
   const sel = box.querySelector('[data-sf=model]')
   fillModelSelect(sel, n.model, true)
-  sel.addEventListener('change', () => {
-    const r = selectedModelRunner(sel)
+  sel.addEventListener('change', async () => {
+    const prevModel = n.model
+    const prevRunner = n.runner || 'claude'
+    const r = selectedModelRunner(sel) || inferredRunner(sel.value, '')
+    if (!(await confirmRuntimeSwitch(prevRunner, r, n.title))) { sel.value = prevModel; return }
     const set = { model: sel.value, ...(r ? { runner: r === 'claude' ? null : r } : {}) }
     if (r) runSel.value = r
     patch(n.id, set)
@@ -3853,6 +3872,23 @@ function fillModelSelect(sel, currentValue, includeInherit = true) {
 function selectedModelRunner(sel) {
   const opt = sel && sel.selectedOptions && sel.selectedOptions[0]
   return (opt && opt.dataset && opt.dataset.runner) || ''
+}
+function inferredRunner(agentOrModel, explicitRunner) {
+  if (explicitRunner) return explicitRunner
+  const m = typeof agentOrModel === 'string' ? agentOrModel : (agentOrModel && agentOrModel.model) || ''
+  const known = catalogModels().find(x => x.value === m)
+  return (known && known.runner) || 'claude'
+}
+async function confirmRuntimeSwitch(prevRunner, nextRunner, agentName) {
+  const from = prevRunner || 'claude'
+  const to = nextRunner || 'claude'
+  if (from === to) return true
+  const who = agentName ? `"${agentName}"` : 'this agent'
+  return ask({
+    title: `Switch ${who} to ${runnerShort(to)}?`,
+    text: `Switching from ${runnerShort(from)} to ${runnerShort(to)} runs ${who} through the ${runnerShort(to)} CLI instead of the current session's native subagent. Preloaded skills switch to ${runnerShort(to)}'s own skills, and most in-chat context and resume history will not carry over (only the prompt, handoff note, and project MEMORY.md are sent).`,
+    ok: `Switch to ${runnerShort(to)}`,
+  })
 }
 const isHaikuModel = m => /haiku/i.test(m || '')
 const preloadSkillsOn = a => (a && typeof a.preloadSkills === 'boolean' ? a.preloadSkills : !isHaikuModel(a && a.model))
@@ -4418,7 +4454,12 @@ function renderSettingsBody(keepScroll) {
   const agRun = el('agRunner')
   for (const r of runnerList()) { const o = document.createElement('option'); o.value = r.value; o.textContent = r.label; agRun.appendChild(o) }
   agRun.value = a.runner || 'claude'
-  agRun.addEventListener('change', () => commit({ runner: agRun.value === 'claude' ? null : agRun.value }))
+  agRun.addEventListener('change', async () => {
+    const prev = a.runner || 'claude'
+    const next = agRun.value || 'claude'
+    if (!(await confirmRuntimeSwitch(prev, next, agentName))) { agRun.value = prev; return }
+    commit({ runner: next === 'claude' ? null : next })
+  })
 
   const pre = el('agPreload')
   pre.checked = isOn
@@ -5239,27 +5280,39 @@ function startRename(id) {
 }
 
 // Widgets inside the nodes.
-nodesEl.addEventListener('change', e => {
+nodesEl.addEventListener('change', async e => {
   const f = e.target.dataset.f
   const id = e.target.closest('.node')?.dataset.id
   const pf = e.target.dataset.pf
   if ((pf === 'model' || pf === 'effort') && id) {
     const pi = Number(e.target.closest('.part').dataset.pi)
-    const r = pf === 'model' ? selectedModelRunner(e.target) : ''
-    if (r) {
-      const n = byId(id)
-      if (n) patch(id, { participants: parts(n).map((p, j) => j === pi ? { ...p, model: e.target.value, ...(r === 'claude' ? { runner: undefined } : { runner: r }) } : { ...p }) })
+    const n = byId(id)
+    const cur = n && parts(n)[pi]
+    if (pf === 'model' && cur) {
+      const prevRunner = cur.runner || 'claude'
+      const r = selectedModelRunner(e.target) || inferredRunner(e.target.value, '')
+      if (!(await confirmRuntimeSwitch(prevRunner, r, cur.name))) { e.target.value = cur.model; return }
+      patch(id, { participants: parts(n).map((p, j) => j === pi ? { ...p, model: e.target.value, ...(r === 'claude' ? { runner: undefined } : { runner: r }) } : { ...p }) })
     } else {
       editPart(id, pi, pf, e.target.value, false)
     }
     return
   }
   if (!f || !id || f === 'task') return
+  const curNode = byId(id)
   if (f === 'askFirst' || f === 'enabled') patch(id, { [f]: e.target.checked })
   else if (f === 'rounds') patch(id, { rounds: Number(e.target.value) })
   else if (f === 'readOnly') patch(id, { readOnly: e.target.value === 'read' })
-  else if (f === 'model') {
-    const r = selectedModelRunner(e.target)
+  else if (f === 'runner' && curNode) {
+    const prev = curNode.runner || 'claude'
+    const next = e.target.value || 'claude'
+    if (!(await confirmRuntimeSwitch(prev, next, curNode.title))) { e.target.value = prev; return }
+    patch(id, { runner: next === 'claude' ? null : next })
+  }
+  else if (f === 'model' && curNode) {
+    const prevRunner = curNode.runner || 'claude'
+    const r = selectedModelRunner(e.target) || inferredRunner(e.target.value, '')
+    if (!(await confirmRuntimeSwitch(prevRunner, r, curNode.title))) { e.target.value = curNode.model; return }
     patch(id, { model: e.target.value, ...(r ? { runner: r === 'claude' ? null : r } : {}) })
   }
   else patch(id, { [f]: e.target.value })
