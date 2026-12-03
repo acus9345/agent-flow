@@ -69,7 +69,7 @@ function flowOf(store, chat) {
   const own = store[`flow:${chat}`]
   const shared = store.flow && typeof store.flow === 'object' ? store.flow : {}
   const base = own && typeof own === 'object' ? own : { nodes: [], edges: [] }
-  return normalizeFlow({ ...base, squads: shared.squads, memory: shared.memory, library: shared.library })
+  return normalizeFlow({ ...base, squads: shared.squads, memory: shared.memory, tailorHandoff: shared.tailorHandoff, extraModels: shared.extraModels, library: shared.library })
 }
 
 async function isAlive(port) {
@@ -118,7 +118,8 @@ async function sendOp(op, chat) {
 
 function summarizeFlow(flow, chat) {
   const no = stepNumbers(flow)
-  const lines = [`Chat: ${chat}`, `Mode: ${flow.auto ? 'auto' : 'workflow'}`]
+  const extra = Array.isArray(flow.extraModels) && flow.extraModels.length ? ` | cross-agent: ${flow.extraModels.join(', ')}` : ''
+  const lines = [`Chat: ${chat}`, `Mode: ${flow.auto ? 'auto' : 'workflow'}`, `Models: opus, sonnet, haiku, fable, inherit${extra}`]
   const steps = ordered(flow)
   lines.push(steps.length ? 'Steps:' : 'No steps yet.')
   for (const n of steps) {

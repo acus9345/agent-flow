@@ -46,7 +46,7 @@ arrange
 ```
 
 - Fields for `add` and `set`: `--kind --title --task --prompt --model --effort --runner --read-only --can-edit --share-memory --preload-skills --skills --enabled --ask-first --rounds --command --squad --members`.
-- Models: `opus`, `sonnet`, `haiku`, `fable`, `inherit` (or any model id). Effort: `low`, `medium`, `high`, `xhigh`, `max`, or empty for default.
+- Models: you can use **any model listed in the model selector** (`show` prints `Models:` with the session models `opus`, `sonnet`, `haiku`, `fable`, `inherit` plus any cross-agent models enabled in **Settings → Models**, such as `antigravity:gemini-3.1-pro` or `codex:gpt-6-luna`; pair cross-agent models with `--runner <runtime>`). Effort: `low`, `medium`, `high`, `xhigh`, `max`, or empty for default.
 - `--runner`: `claude` (default), `antigravity`, `codex`, `opencode`, `dsh`, `cursor`, `zcode`.
 - `--prompt` replaces a subagent's whole system prompt.
 - `--preload-skills on|off|default` toggles skill preloading (default on except Haiku); `--skills a,b|all|none|default` picks specific skills.
