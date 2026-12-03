@@ -295,13 +295,13 @@ function handleOp(raw, rev) {
 function launchWindow(url) {
   const exe = join(ROOT, 'app', 'bin', 'agent-flow.exe')
   if (process.platform === 'win32' && existsSync(exe)) {
-    const child = spawn(exe, [url], { detached: true, stdio: 'ignore' })
+    const child = spawn(exe, [url], { detached: true, stdio: 'ignore', windowsHide: true })
     child.unref()
     return
   }
   const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd.exe' : 'xdg-open'
   const args = process.platform === 'win32' ? ['/c', 'start', '', url] : [url]
-  const child = spawn(cmd, args, { detached: true, stdio: 'ignore' })
+  const child = spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true })
   child.unref()
 }
 

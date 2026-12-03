@@ -12,9 +12,20 @@ const IS_WIN = process.platform === 'win32'
 const HOME = homedir()
 
 function which(name) {
+  // Fast pure-JS PATH lookup first so we never flash a Windows console window.
+  const dirs = String(process.env.PATH || '').split(IS_WIN ? ';' : ':').filter(Boolean)
+  const exts = IS_WIN
+    ? (/\.[a-z0-9]+$/i.test(name) ? [''] : String(process.env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean))
+    : ['']
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const full = join(dir, name + ext)
+      if (existsSync(full)) return full
+    }
+  }
   try {
     const cmd = IS_WIN ? 'where.exe' : 'which'
-    const out = execFileSync(cmd, [name], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+    const out = execFileSync(cmd, [name], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
     const first = out.trim().split(/\r?\n/)[0]?.trim()
     return first && existsSync(first) ? first : ''
   } catch {
@@ -40,7 +51,7 @@ function findCodexWindowsApp() {
     const loc = execFileSync(
       'pwsh',
       ['-NoProfile', '-Command', "(Get-AppxPackage OpenAI.Codex | Sort-Object Version -Descending | Select-Object -First 1).InstallLocation"],
-      { encoding: 'utf8', timeout: 4000, stdio: ['ignore', 'pipe', 'ignore'] },
+      { encoding: 'utf8', timeout: 4000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true },
     ).trim()
     if (loc) {
       const exe = join(loc, 'app', 'resources', 'codex.exe')
@@ -121,7 +132,7 @@ function discoverAgyModels(agyBin) {
   if (!agyBin) return []
   let out = ''
   try {
-    execFileSync(agyBin, ['--model', '__agent_flow_probe__', '-p', 'hi'], { encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'pipe'] })
+    execFileSync(agyBin, ['--model', '__agent_flow_probe__', '-p', 'hi'], { encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
   } catch (err) {
     out = String(err?.stdout || '') + '\n' + String(err?.stderr || '')
   }
