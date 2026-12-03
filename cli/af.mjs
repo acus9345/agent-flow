@@ -340,6 +340,14 @@ function showText(flow) {
   for (const q of flow.squads) {
     lines.push(`  [${q.id}] ${q.name}: ${q.agents.map((a, i) => `${i + 1}. ${a.name}${i === q.leader ? ' (lead)' : ''} ${a.runner && a.runner !== 'claude' ? `${a.runner}:` : ''}${a.model}`).join(', ')}`)
   }
+  if (Array.isArray(flow.blocks) && flow.blocks.length) {
+    lines.push('Blocks:')
+    for (const b of flow.blocks) lines.push(`  [${b.id}] "${b.title}": ${b.nodes.join(', ')}`)
+  }
+  if (Array.isArray(flow.library) && flow.library.length) {
+    lines.push('Saved blocks:')
+    for (const b of flow.library) lines.push(`  [${b.id}] "${b.title}" (${b.nodes.length} cards)`)
+  }
   return lines.join('\n')
 }
 
@@ -371,7 +379,10 @@ const HELP = `agent-flow CLI. Usage: node af.mjs [--chat <chat id>] <command>
   squad add-agent <squad> <name> [--model m] [--effort e] [--role <job>] [--runner r] [--can-edit] [--share-memory on|off] [--preload-skills on|off] [--skills a,b]
   squad set-agent <squad> <name> [--name n] [--model m] [--effort e] [--role <prompt>] [--runner r] [--read-only | --can-edit] [--share-memory on|off] [--preload-skills on|off|default] [--skills a,b|all|none]
   squad rm-agent <squad> <name> | squad lead <squad> <name>
-  settings [--memory-team on|off] [--memory-subagents on|off] [--tailor-handoff on|off] [--checkpoint on|off] [--every-prompt on|off]
+  block list | block merge <step1> <step2> [...] [--title <name>] | block rename <block> <name> | block ungroup <block>
+  block join <block> <step1> [...] | block leave <block> <step1> [...] | block save <block>
+  library list | library insert <saved-block> | library rename <saved-block> <name> | library rm <saved-block>
+  settings [--memory-team on|off] [--memory-subagents on|off] [--tailor-handoff on|off] [--checkpoint on|off] [--every-prompt on|off] [--extra-models r:m,...|none]
                                       update workflow & global Agent Flow settings
   step [<step>] <running|done|failed|skipped> [--note <text>]
                                       report live step (or whole-run) progress to the Agent Flow canvas
@@ -713,6 +724,87 @@ async function main() {
       }
       if (!changed.length) fail('settings --memory-team|--memory-subagents|--tailor-handoff|--checkpoint|--every-prompt on|off [--extra-models runner:model,...|none]')
       return console.log(`Updated settings: ${changed.join(', ')}.`)
+    }
+
+    case 'block': {
+      const [sub, ...args] = rest
+      const blocks = Array.isArray(flow.blocks) ? flow.blocks : []
+      const findBlock = ref => {
+        const q = String(ref || '').trim().toLowerCase()
+        const b = blocks.find(x => x.id.toLowerCase() === q || x.title.toLowerCase() === q)
+        return b || fail(`no block "${ref}". Existing: ${blocks.map(x => `${x.id} ("${x.title}")`).join(', ') || 'none'}`)
+      }
+      if (!sub || sub === 'list') {
+        if (!blocks.length) return console.log('No blocks.')
+        for (const b of blocks) console.log(`[${b.id}] "${b.title}": ${b.nodes.join(', ')}`)
+        return
+      }
+      if (sub === 'merge' || sub === 'add') {
+        if (args.length < 1) fail('block merge <step1> <step2> [...] [--title "Phase name"]')
+        const nodes = args.map(r => stepOf(flow, r).id)
+        const title = typeof opt.title === 'string' && opt.title.trim() ? opt.title.trim() : 'Block'
+        await sendOp({ op: 'block', action: 'add', title, nodes })
+        return console.log(`Merged ${nodes.join(', ')} into block "${title}".`)
+      }
+      if (sub === 'rename') {
+        const b = findBlock(args[0])
+        const title = (typeof opt.title === 'string' ? opt.title : args.slice(1).join(' ')).trim()
+        if (!title) fail('block rename <block> <new-name>')
+        await sendOp({ op: 'block', action: 'rename', id: b.id, title })
+        return console.log(`Renamed block ${b.id} to "${title}".`)
+      }
+      if (sub === 'ungroup' || sub === 'rm') {
+        const b = findBlock(args[0])
+        await sendOp({ op: 'block', action: 'ungroup', id: b.id })
+        return console.log(`Ungrouped block "${b.title}" [${b.id}].`)
+      }
+      if (sub === 'join' || sub === 'leave') {
+        const b = findBlock(args[0])
+        if (args.length < 2) fail(`block ${sub} <block> <step1> [...]`)
+        const nodes = args.slice(1).map(r => stepOf(flow, r).id)
+        await sendOp({ op: 'block', action: sub, id: b.id, nodes })
+        return console.log(`${sub === 'join' ? 'Added' : 'Removed'} ${nodes.join(', ')} ${sub === 'join' ? 'to' : 'from'} block "${b.title}".`)
+      }
+      if (sub === 'save') {
+        const b = findBlock(args[0])
+        await sendOp({ op: 'block', action: 'save', id: b.id })
+        return console.log(`Saved block "${b.title}" to library.`)
+      }
+      return fail('block list | merge | rename | ungroup | join | leave | save')
+    }
+
+    case 'library': {
+      const [sub, ...args] = rest
+      const lib = Array.isArray(flow.library) ? flow.library : []
+      const findSaved = ref => {
+        const q = String(ref || '').trim().toLowerCase()
+        const b = lib.find(x => x.id.toLowerCase() === q || x.title.toLowerCase() === q)
+        return b || fail(`no saved block "${ref}". Existing: ${lib.map(x => `${x.id} ("${x.title}")`).join(', ') || 'none'}`)
+      }
+      if (!sub || sub === 'list') {
+        if (!lib.length) return console.log('No saved blocks.')
+        for (const b of lib) console.log(`[${b.id}] "${b.title}" (${b.nodes.length} cards)`)
+        return
+      }
+      if (sub === 'insert') {
+        const b = findSaved(args[0])
+        const at = placeFor(flow)
+        await sendOp({ op: 'library', action: 'insert', id: b.id, x: at.x, y: at.y })
+        return console.log(`Inserted saved block "${b.title}" [${b.id}].`)
+      }
+      if (sub === 'rename') {
+        const b = findSaved(args[0])
+        const title = (typeof opt.title === 'string' ? opt.title : args.slice(1).join(' ')).trim()
+        if (!title) fail('library rename <saved-block> <new-name>')
+        await sendOp({ op: 'library', action: 'rename', id: b.id, title })
+        return console.log(`Renamed saved block ${b.id} to "${title}".`)
+      }
+      if (sub === 'rm' || sub === 'remove') {
+        const b = findSaved(args[0])
+        await sendOp({ op: 'library', action: 'remove', id: b.id })
+        return console.log(`Removed saved block "${b.title}" [${b.id}].`)
+      }
+      return fail('library list | insert | rename | rm')
     }
 
     case 'arrange':

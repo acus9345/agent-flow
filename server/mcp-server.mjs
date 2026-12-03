@@ -157,6 +157,22 @@ function summarizeFlow(flow, chat) {
   for (const q of flow.squads) {
     lines.push(`  [${q.id}] ${q.name}: ${q.agents.map((a, i) => `${i + 1}. ${a.name}${i === q.leader ? ' (lead)' : ''} (${a.runner && a.runner !== 'claude' ? `${a.runner}:` : ''}${a.model})`).join(', ')}`)
   }
+  if (Array.isArray(flow.blocks) && flow.blocks.length) {
+    lines.push('Blocks:')
+    for (const b of flow.blocks) lines.push(`  [${b.id}] "${b.title}": ${b.nodes.join(', ')}`)
+  }
+  if (Array.isArray(flow.library) && flow.library.length) {
+    lines.push('Saved blocks:')
+    for (const b of flow.library) lines.push(`  [${b.id}] "${b.title}" (${b.nodes.length} cards)`)
+  }
+  if (flow.auto) {
+    lines.push('')
+    lines.push('AUTO MODE IS ON — REQUIRED:')
+    lines.push('- Actively reshape the workflow on the canvas BEFORE executing and whenever the plan shifts (via flow_edit or cli/af.mjs). Do not leave mismatched default steps or generic prompts.')
+    lines.push('- Create/update squads and tailor every member/subagent prompt, model (any model listed in Models above), effort, runner, tools, and skills to this task.')
+    lines.push('- Use conditional ("if") next wires, bounded retry loop wires, ask (advisor) wires, report wires, and block merge/ungroup/join/leave/save to organize phases; run arrange after reshaping.')
+    lines.push('- Report live step progress with flow_step. Full playbook & ToS rules: cli/GUIDE.md.')
+  }
   return lines.join('\n')
 }
 

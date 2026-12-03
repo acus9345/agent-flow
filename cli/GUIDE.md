@@ -93,11 +93,29 @@ agents "Pick an approach" add Skeptic --model opus --runner codex --role "Finds 
 agents "Pick an approach" set Skeptic --role "Focus specifically on backwards compatibility and migration risks"
 agents "Pick an approach" rm Advocate
 add advisor --title "Status desk"
-agents "Status desk" add CTO
-advise "Status desk" build --when "you are unsure what another step changed"
+agents "Status desk" add CTO --role "Answers architecture and cross-module questions"
+advise "Status desk" build --when "you are unsure what another step changed" --when-agent "CTO=when architecture is ambiguous"
 add report --title "Progress log"
-agents "Progress log" add CTO
-report "Progress log" build --payload summary
+agents "Progress log" add CTO --role "Tracks phase outcomes and flags regressions"
+report "Progress log" build --when "always" --payload summary
+```
+
+## Blocks & saved blocks
+
+Group related or parallel phase cards into a visual block on the canvas, adjust membership, ungroup, or save/insert reusable blocks:
+
+```
+block list
+block merge step1 step2 --title "Implementation phase"
+block join implementation-phase step3
+block leave implementation-phase step3
+block rename implementation-phase "Build & verify"
+block save build-verify
+block ungroup build-verify
+library list
+library insert build-verify
+library rename build-verify "Standard build"
+library rm standard-build
 ```
 
 ## Reporting live progress & running local agents
