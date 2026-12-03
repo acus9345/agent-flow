@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 
-process.removeAllListeners('warning')
+const { discoverLocalModels } = await import('../cli/run-local.mjs')
 const {
   applyOp,
   EFFORTS,
@@ -123,6 +123,7 @@ function defaultChat() {
 let viewing = defaultChat()
 let appliedRev = 0
 let skills = discoverSkills()
+let catalogModels = discoverLocalModels()
 let notice = ''
 const runs = new Map()
 const liveSessions = new Map()
@@ -206,6 +207,7 @@ function buildState() {
     focus: { id: '', seq: 0 },
     view,
     models: MODELS,
+    catalogModels,
     runners: RUNNERS,
     payloads: PAYLOADS,
     squadTemplates: SQUAD_TEMPLATES.map(t => ({ id: t.id, label: t.label })),
@@ -240,6 +242,11 @@ function handleOp(raw, rev) {
   }
   if (raw.op === 'refresh-skills') {
     skills = discoverSkills()
+    broadcast()
+    return
+  }
+  if (raw.op === 'refresh-models') {
+    catalogModels = discoverLocalModels({ refresh: true })
     broadcast()
     return
   }

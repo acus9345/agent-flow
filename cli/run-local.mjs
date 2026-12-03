@@ -2,7 +2,7 @@
 // Runs a prompt on a chosen local coding agent CLI (Claude, Antigravity, Codex,
 // OpenCode, dsh, Cursor, or ZCode) in headless one-shot mode, or detects which
 // local agents are installed on this machine (`--detect`).
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { execFileSync, spawn } from 'node:child_process'
@@ -115,6 +115,90 @@ export function resolveRunner(id) {
 
 export function detectLocalAgents() {
   return ['claude', 'antigravity', 'codex', 'opencode', 'dsh', 'cursor', 'zcode'].map(resolveRunner)
+}
+
+function discoverAgyModels(agyBin) {
+  if (!agyBin) return []
+  let out = ''
+  try {
+    execFileSync(agyBin, ['--model', '__agent_flow_probe__', '-p', 'hi'], { encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'pipe'] })
+  } catch (err) {
+    out = String(err?.stdout || '') + '\n' + String(err?.stderr || '')
+  }
+  const idx = out.indexOf('Available models:')
+  if (idx < 0) return []
+  const lines = out.slice(idx + 'Available models:'.length).split(/\r?\n/)
+  const seen = new Set()
+  const models = []
+  for (const raw of lines) {
+    if (!/^\s+\S/.test(raw)) { if (models.length) break; continue }
+    const full = raw.trim()
+    if (!full) continue
+    const base = full.replace(/\s*\((Low|Medium|High|XHigh|Max)\)\s*$/i, '').trim()
+    if (!base || seen.has(base)) continue
+    seen.add(base)
+    models.push({ runner: 'antigravity', value: base, label: base })
+  }
+  return models
+}
+
+function discoverCodexModels() {
+  const out = []
+  const seen = new Set()
+  const cachePath = join(HOME, '.codex', 'models_cache.json')
+  if (existsSync(cachePath)) {
+    try {
+      const data = JSON.parse(readFileSync(cachePath, 'utf8'))
+      for (const m of Array.isArray(data?.models) ? data.models : []) {
+        if (!m || m.visibility === 'hide' || !m.slug || seen.has(m.slug)) continue
+        seen.add(m.slug)
+        out.push({ runner: 'codex', value: m.slug, label: m.display_name || m.slug })
+      }
+    } catch {}
+  }
+  const cfgPath = join(HOME, '.codex', 'config.toml')
+  if (!out.length && existsSync(cfgPath)) {
+    try {
+      const m = readFileSync(cfgPath, 'utf8').match(/^\s*model\s*=\s*"([^"]+)"/m)
+      if (m?.[1] && !seen.has(m[1])) {
+        seen.add(m[1])
+        out.push({ runner: 'codex', value: m[1], label: m[1] })
+      }
+    } catch {}
+  }
+  return out
+}
+
+/** Discovers real models available from installed local coding agents on this machine. */
+export function discoverLocalModels({ refresh = false } = {}) {
+  const cacheDir = join(HOME, '.agent-flow')
+  const cacheFile = join(cacheDir, 'models-cache.json')
+  if (!refresh && existsSync(cacheFile)) {
+    try {
+      const st = statSync(cacheFile)
+      if (Date.now() - st.mtimeMs < 10 * 60 * 1000) {
+        const cached = JSON.parse(readFileSync(cacheFile, 'utf8'))
+        if (Array.isArray(cached) && cached.length) return cached
+      }
+    } catch {}
+  }
+  const agents = Object.fromEntries(detectLocalAgents().map(a => [a.id, a]))
+  const out = []
+  if (agents.antigravity?.installed) out.push(...discoverAgyModels(agents.antigravity.path))
+  if (agents.claude?.installed) {
+    out.push(
+      { runner: 'claude', value: 'opus', label: 'Opus' },
+      { runner: 'claude', value: 'sonnet', label: 'Sonnet' },
+      { runner: 'claude', value: 'haiku', label: 'Haiku' },
+      { runner: 'claude', value: 'fable', label: 'Fable' },
+    )
+  }
+  if (agents.codex?.installed) out.push(...discoverCodexModels())
+  try {
+    mkdirSync(cacheDir, { recursive: true })
+    writeFileSync(cacheFile, JSON.stringify(out, null, 2), 'utf8')
+  } catch {}
+  return out
 }
 
 /** Builds { command, args, stdin, shell } for running a one-shot prompt on a local agent. */
@@ -307,6 +391,12 @@ function parseArgs(argv) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { pos, opt } = parseArgs(process.argv.slice(2))
+  if (opt.models) {
+    const list = discoverLocalModels({ refresh: Boolean(opt.refresh) })
+    if (opt.json) console.log(JSON.stringify(list, null, 2))
+    else for (const m of list) console.log(`${m.runner.padEnd(12)} ${m.value.padEnd(28)} ${m.label}`)
+    process.exit(0)
+  }
   if (opt.detect) {
     const list = detectLocalAgents()
     if (opt.json) console.log(JSON.stringify(list, null, 2))

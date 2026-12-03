@@ -686,9 +686,31 @@ function randomToken(): string {
   return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
 }
 
+let catalogModelsLoaded = false
+let availableCatalogModels: { runner: string; value: string; label: string }[] = []
+
+async function loadCatalogModels($: $, refresh = false): Promise<void> {
+  catalogModelsLoaded = true
+  try {
+    const script = `${pluginRoot}/cli/run-local.mjs`
+    const args = [script, '--models', '--json', ...(refresh ? ['--refresh'] : [])]
+    const res = await $.process.run('node', args, { timeoutMs: 10_000 })
+    const parsed = JSON.parse(String(res.stdout || '[]'))
+    if (Array.isArray(parsed)) {
+      availableCatalogModels = parsed.filter(
+        (m): m is { runner: string; value: string; label: string } =>
+          isRecord(m) && typeof m.runner === 'string' && typeof m.value === 'string' && typeof m.label === 'string',
+      )
+    }
+  } catch {
+    // Keep last known models if local CLI probe fails.
+  }
+}
+
 /** What the editor draws from: the flow, the run, and each node's wording. */
 async function editorState($: $) {
   if (!skillsLoaded) await loadSkills($)
+  if (!catalogModelsLoaded) void loadCatalogModels($).then(() => pushState($))
   const flow = await editFlow($)
   const number = stepNumbers(flow)
   const view: Record<string, { number: number | null; who: string; tags: string; fill: string }> = {}
@@ -716,6 +738,7 @@ async function editorState($: $) {
     focus,
     view,
     models: MODELS,
+    catalogModels: availableCatalogModels,
     runners: RUNNERS,
     payloads: PAYLOADS,
     squadTemplates: SQUAD_TEMPLATES.map(t => ({ id: t.id, label: t.label })),
@@ -1024,6 +1047,11 @@ async function onEditorOp($: $, raw: Record<string, unknown>, rev: number): Prom
   if (raw.op === 'refresh-skills') {
     await loadSkills($)
     await syncAgents($, await read($, flowAtom))
+    void pushState($)
+    return
+  }
+  if (raw.op === 'refresh-models') {
+    await loadCatalogModels($, true)
     void pushState($)
     return
   }

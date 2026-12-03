@@ -3778,29 +3778,14 @@ const DEFAULT_RUNNERS = [
 ]
 const runnerList = () => (S && Array.isArray(S.runners) && S.runners.length ? S.runners : DEFAULT_RUNNERS)
 const runnerShort = r => ({ claude: 'Claude', antigravity: 'Antigravity', codex: 'Codex', opencode: 'OpenCode', dsh: 'dsh', cursor: 'Cursor', zcode: 'ZCode' }[r] || r || 'Claude')
-const CROSS_MODEL_CATALOG = [
-  { runner: 'antigravity', value: 'gemini-3.1-pro', label: 'Gemini 3.1 Pro' },
-  { runner: 'antigravity', value: 'gemini-3-flash', label: 'Gemini 3 Flash' },
-  { runner: 'antigravity', value: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
-  { runner: 'antigravity', value: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
-  { runner: 'claude', value: 'opus', label: 'Opus' },
-  { runner: 'claude', value: 'sonnet', label: 'Sonnet' },
-  { runner: 'claude', value: 'haiku', label: 'Haiku' },
-  { runner: 'claude', value: 'fable', label: 'Fable' },
-  { runner: 'codex', value: 'gpt-6-luna', label: 'GPT-6-Luna' },
-  { runner: 'codex', value: 'gpt-5.6-luna', label: 'GPT-5.6-Luna' },
-  { runner: 'codex', value: 'o3', label: 'o3' },
-  { runner: 'dsh', value: 'deepseek-reasoner', label: 'DeepSeek Reasoner' },
-  { runner: 'dsh', value: 'deepseek-chat', label: 'DeepSeek Chat' },
-  { runner: 'zcode', value: 'glm-4.7', label: 'GLM-4.7' },
-]
+const catalogModels = () => (S && Array.isArray(S.catalogModels) ? S.catalogModels : [])
 const modelKeyOf = (runner, value) => `${runner}:${value}`
 function extraModelsList() { return Array.isArray(flow && flow.extraModels) ? flow.extraModels : [] }
 function parseModelKey(key) {
   const idx = String(key || '').indexOf(':')
   const runner = idx > 0 ? key.slice(0, idx) : 'claude'
   const value = idx > 0 ? key.slice(idx + 1) : String(key || '')
-  const known = CROSS_MODEL_CATALOG.find(m => m.runner === runner && m.value === value)
+  const known = catalogModels().find(m => m.runner === runner && m.value === value)
   return { key: modelKeyOf(runner, value), runner, value, label: known ? known.label : value }
 }
 function modelChoices(currentValue, includeInherit = true) {
@@ -3814,7 +3799,7 @@ function modelChoices(currentValue, includeInherit = true) {
     out.push({ value: p.value, label: `${p.label} · ${runnerShort(p.runner)}`, runner: p.runner })
   }
   if (currentValue && !seen.has(currentValue)) {
-    const known = CROSS_MODEL_CATALOG.find(m => m.value === currentValue)
+    const known = catalogModels().find(m => m.value === currentValue)
     out.push({ value: currentValue, label: known ? `${known.label} · ${runnerShort(known.runner)}` : currentValue, runner: known ? known.runner : '' })
   }
   return out
@@ -4161,10 +4146,11 @@ function renderSettingsBody(keepScroll) {
       if (on) next.add(key); else next.delete(key)
       saveModels([...next])
     }
-    // Build full list: built-in catalog + any user-added custom keys.
-    const knownKeys = new Set(CROSS_MODEL_CATALOG.map(m => modelKeyOf(m.runner, m.value)))
+    // Build full list: real discovered models from installed local CLIs + any user-added custom keys.
+    const cat = catalogModels()
+    const knownKeys = new Set(cat.map(m => modelKeyOf(m.runner, m.value)))
     const customItems = extraModelsList().filter(k => !knownKeys.has(k)).map(parseModelKey)
-    const allItems = [...CROSS_MODEL_CATALOG.map(m => ({ ...m, key: modelKeyOf(m.runner, m.value) })), ...customItems]
+    const allItems = [...cat.map(m => ({ ...m, key: modelKeyOf(m.runner, m.value) })), ...customItems]
     const shown = allItems.filter(m => !q || m.label.toLowerCase().includes(q) || m.value.toLowerCase().includes(q) || runnerShort(m.runner).toLowerCase().includes(q))
     const byRunner = new Map()
     for (const m of shown) {
@@ -4176,12 +4162,12 @@ function renderSettingsBody(keepScroll) {
     wrap.innerHTML = `
       <div class="set-hdr">
         <h2 class="set-title">Models</h2>
-        <p class="set-sub">By default, model selectors only show models from this session. Select cross-agent models one by one below to include them in every model selector.</p>
+        <p class="set-sub">By default, model selectors only show models from this session. Select detected models from other local agents one by one below to include them in every model selector.</p>
       </div>
       <div class="set-group">
         <div class="set-ghead">
           <h3 class="set-gtitle" style="font-variant-numeric:tabular-nums">Cross-agent models (${selected.size} selected)</h3>
-          <button type="button" id="mClearAll"${selected.size ? '' : ' disabled'}>Clear all</button>
+          <div style="display:flex;gap:6px"><button type="button" id="mRefresh">Refresh models</button><button type="button" id="mClearAll"${selected.size ? '' : ' disabled'}>Clear all</button></div>
         </div>
         <div class="set-card">
           <div class="sk-bar">
@@ -4195,7 +4181,7 @@ function renderSettingsBody(keepScroll) {
         <div class="set-card">
           <div class="set-row" style="gap:8px;flex-wrap:wrap">
             <select id="mCustomRunner" aria-label="Runtime"></select>
-            <input type="text" id="mCustomId" placeholder="gemini-3.1-pro" spellcheck="false" style="flex:1;min-width:160px">
+            <input type="text" id="mCustomId" placeholder="Model ID" spellcheck="false" style="flex:1;min-width:160px">
             <button type="button" id="mCustomAdd">Add</button>
           </div>
         </div>
@@ -4205,11 +4191,12 @@ function renderSettingsBody(keepScroll) {
     const mf = el('mFilter')
     mf.value = skillFilter
     mf.addEventListener('input', () => { skillFilter = mf.value; renderSettingsBody(true) })
+    el('mRefresh').addEventListener('click', () => { send({ op: 'refresh-models' }); toast('Scanning installed local agent models…') })
     el('mClearAll').addEventListener('click', () => saveModels([]))
 
     const groupsEl = el('mGroups')
     if (!shown.length) {
-      groupsEl.innerHTML = '<div class="sk-empty">No models match your filter.</div>'
+      groupsEl.innerHTML = `<div class="sk-empty">${allItems.length ? 'No models match your filter.' : 'No cross-agent models detected yet. Click Refresh models to scan installed local agents, or add a custom model below.'}</div>`
     } else {
       for (const [r, items] of byRunner.entries()) {
         const gh = document.createElement('div')

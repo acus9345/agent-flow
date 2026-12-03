@@ -5,6 +5,7 @@
 - Add `block` (`list`, `merge`, `join`, `leave`, `rename`, `ungroup`, `save`) and `library` (`list`, `insert`, `rename`, `rm`) CLI commands to `cli/af.mjs`.
 - Strengthen Auto-mode instructions in `hooks/prompts.ts` and `server/mcp-server.mjs` so the main agent actively reshapes workflows, teams, prompts, wires, and blocks.
 - Register MCP client sessions (Antigravity, Codex, Cursor, OpenCode, dsh, ZCode) in the live Chats sidebar via `POST /api/hello` with a 15-second heartbeat.
+- Dynamically discover real installed models from local CLIs (`agy`, `claude`, and Codex `models_cache.json`) for **Settings → Models** instead of using a static hardcoded list, with a **Refresh models** button.
 
 ## [0.1.0] - 2026-12-03
 
