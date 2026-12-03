@@ -238,7 +238,12 @@ function buildInvocation(info, { prompt, model, effort, readOnly, conversationId
     case 'antigravity': {
       const args = []
       if (uuidOk) args.push('--conversation', String(conversationId).trim())
-      args.push('-p', prompt)
+      args.push('-p', prompt, '--print-timeout', '300s')
+      if (readOnly) {
+        args.push('--mode', 'plan')
+      } else {
+        args.push('--mode', 'auto', '--dangerously-skip-permissions')
+      }
       if (extModel) args.push('--model', extModel)
       if (e) args.push('--effort', e)
       return { command: info.path, args, stdin: '' }

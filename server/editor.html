@@ -826,7 +826,7 @@
     background: var(--composer);
     border: 1px solid #3f3f3f;
     border-radius: 14px;
-    padding: 9px 10px 8px 12px;
+    padding: 10px 12px 8px;
     box-shadow: 0 8px 26px rgba(0, 0, 0, 0.34);
     transition: border-color 180ms ease, box-shadow 220ms var(--ease-out);
   }
@@ -847,16 +847,16 @@
   .cxx:hover { background: #3b3b3b; color: var(--text); }
   @media (pointer: coarse) { .cxx { width: 44px; height: 44px; } }
 
-  .cx-input-line { display: flex; align-items: flex-end; gap: 8px; }
+  .cx-input-line { display: flex; flex-direction: column; gap: 6px; }
   #task {
-    flex: 1;
+    width: 100%;
     min-width: 0;
     min-height: 24px;
     max-height: 160px;
     resize: none;
     border: 0;
     background: transparent;
-    padding: 3px 0;
+    padding: 2px 2px 4px;
     font-size: 14px;
     line-height: 1.48;
     color: var(--text);
@@ -1445,9 +1445,12 @@
         <div id="cxFiles"></div>
         <div class="cx-input-line">
           <input type="file" id="cxPick" multiple hidden>
-          <button class="chip icon" id="cxAdd" title="Add files or photos"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v10M3 8h10"/></svg></button>
           <textarea id="task" rows="1" placeholder="Task, e.g. add a --verbose flag" spellcheck="false"></textarea>
-          <button id="run" title="Run the workflow"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg></button>
+          <div class="cx-row">
+            <button class="chip icon" id="cxAdd" title="Add files or photos"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v10M3 8h10"/></svg></button>
+            <span class="grow"></span>
+            <button id="run" title="Run the workflow"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg></button>
+          </div>
         </div>
       </div>
       <div class="cx-meta">
@@ -4879,6 +4882,7 @@ function runFrom(id) {
   const t = targets()
   send(t.length ? { op: 'run', task, files, targets: t, from: id } : { op: 'run', task, files, from: id })
   el('task').value = ''
+  el('task').style.height = 'auto'
 }
 
 // --------------------------------------------------------- workflow files
@@ -4939,6 +4943,7 @@ function run() {
   const t = targets()
   send(t.length ? { op: 'run', task, files, targets: t } : { op: 'run', task, files })
   el('task').value = ''
+  el('task').style.height = 'auto'
   const targetId = (t[0] && t[0].id) || (S && S.viewing) || ''
   const sess = ((S && S.sessions) || []).find(x => x.id === targetId)
   toast('Sent to ' + (sess ? chatName(sess) : 'agent'))
