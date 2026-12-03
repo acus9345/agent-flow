@@ -3911,7 +3911,7 @@ function resolveSettingsAgent(tab) {
 function renderSettings() {
   if (!settingsOpen) return
   ensureSettingsShell()
-  if (settingsTab !== 'general' && settingsTab !== 'skills' && !resolveSettingsAgent(settingsTab)) settingsTab = 'general'
+  if (settingsTab !== 'general' && settingsTab !== 'models' && settingsTab !== 'skills' && !resolveSettingsAgent(settingsTab)) settingsTab = 'general'
   renderSettingsNav()
   renderSettingsBody(true)
 }
