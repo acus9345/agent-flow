@@ -1,0 +1,6 @@
+{
+  "name": "agent-flow",
+  "version": "0.1.0",
+  "description": "An editable agent workflow flowchart in a pane: main agent, subagents, loops and models, run with one click",
+  "types": "./types/index.d.ts"
+}

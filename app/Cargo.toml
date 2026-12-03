@@ -1,0 +1,31 @@
+[package]
+name = "agent-flow"
+version = "0.1.0"
+edition = "2021"
+description = "Agent Flow: the agent-flow node editor in a window of its own"
+publish = false
+
+[[bin]]
+name = "agent-flow"
+path = "src/main.rs"
+
+# The editor's server, in place of server/server.mjs.
+[[bin]]
+name = "agent-flow-server"
+path = "src/server.rs"
+
+[dependencies]
+tao = "=0.30.8"
+wry = "=0.57.0"
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.58"
+features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

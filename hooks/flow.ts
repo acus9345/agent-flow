@@ -1,0 +1,1350 @@
+import type { AgentRunner, EdgeKind, Flow, FlowBlock, FlowEdge, FlowMessage, FlowNode, SavedBlock, FlowRun, LoopLimit, NodeKind, NodeStatus, Participant, Squad, SquadAgent, TraceEntry } from '../types'
+
+export const RUNNERS: readonly { value: AgentRunner; label: string }[] = [
+  { value: 'claude', label: 'Claude (built-in)' },
+  { value: 'antigravity', label: 'Antigravity (agy)' },
+  { value: 'codex', label: 'Codex' },
+  { value: 'opencode', label: 'OpenCode' },
+  { value: 'dsh', label: 'dsh (DeepSeek Harness)' },
+  { value: 'cursor', label: 'Cursor' },
+  { value: 'zcode', label: 'ZCode' },
+]
+
+export function runnerOf(value: unknown, fallback?: AgentRunner): AgentRunner | undefined {
+  if (value === null || value === '' || value === 'claude') return undefined
+  if (value === undefined) return fallback
+  const raw = String(value).trim().toLowerCase()
+  const norm = raw === 'agy' ? 'antigravity' : raw === 'open-code' || raw === 'open code' ? 'opencode' : raw
+  if (norm === 'claude' || norm === '') return undefined
+  const hit = RUNNERS.find(r => r.value === norm)
+  return hit !== undefined ? hit.value : fallback
+}
+
+export function runnerLabel(runner?: AgentRunner): string {
+  if (runner === undefined || runner === 'claude') return 'Claude'
+  return RUNNERS.find(r => r.value === runner)?.label ?? runner
+}
+
+export const MODELS: readonly { value: string; label: string }[] = [
+  { value: 'inherit', label: 'Same as main agent' },
+  { value: 'opus', label: 'Opus' },
+  { value: 'sonnet', label: 'Sonnet' },
+  { value: 'haiku', label: 'Haiku' },
+  { value: 'fable', label: 'Fable' },
+]
+
+/** How hard an agent thinks; '' leaves it to the model's own default. */
+export const EFFORTS: readonly { value: string; label: string }[] = [
+  { value: '', label: 'default' },
+  { value: 'low', label: 'low' },
+  { value: 'medium', label: 'medium' },
+  { value: 'high', label: 'high' },
+  { value: 'xhigh', label: 'xhigh' },
+  { value: 'max', label: 'max' },
+]
+
+export function effortOf(value: unknown, fallback = ''): string {
+  return typeof value === 'string' && EFFORTS.some(e => e.value === value) ? value : fallback
+}
+
+export const MAX_LOOPS = 10
+export const MAX_ROUNDS = 6
+export const MAX_PARTICIPANTS = 12
+export const MAX_SQUADS = 12
+export const MAX_SQUAD_AGENTS = 8
+
+/** The two voices a new discussion starts with. */
+export function defaultParticipants(): Participant[] {
+  return [
+    { name: 'Advocate', model: 'sonnet', role: 'Argue for the strongest version of the proposal and how to make it work.', effort: '' },
+    { name: 'Critic', model: 'opus', role: 'Look for the flaws, risks and better alternatives, and say plainly which matter most.', effort: '' },
+  ]
+}
+
+/**
+ * The wire conditions the editor offers, with the short label a wire shows
+ * and its color. `when` is what the main agent reads; any other text is a
+ * custom condition.
+ */
+export const WHEN_PRESETS: readonly { when: string; label: string; short: string; color: string }[] = [
+  { when: '', label: 'Always', short: '', color: 'rgb(112,112,120)' },
+  { when: 'it passed (its report ends with VERDICT: PASS)', label: 'If it passed (VERDICT: PASS)', short: 'if PASS', color: 'rgb(141,179,116)' },
+  {
+    when: 'it failed or found bugs (its report ends with VERDICT: FAIL)',
+    label: 'If it failed or found bugs (VERDICT: FAIL)',
+    short: 'if FAIL',
+    color: 'rgb(229,99,111)',
+  },
+  { when: 'the tests fail', label: 'If the tests fail', short: 'tests fail', color: 'rgb(229,99,111)' },
+  { when: 'the tests pass', label: 'If the tests pass', short: 'tests pass', color: 'rgb(141,179,116)' },
+]
+export const CUSTOM_WHEN_COLOR = 'rgb(169,156,248)'
+export const LOOP_COLOR = 'rgb(226,176,74)'
+
+export const LIMITS: readonly { value: LoopLimit; label: string }[] = [
+  { value: 'ask', label: 'Ask me what to do' },
+  { value: 'continue', label: 'Carry on with the next step' },
+  { value: 'stop', label: 'Stop the workflow' },
+  { value: 'draft-pr', label: 'Open a draft PR with what is left' },
+]
+
+/** What a wire hands the next step, besides the task. */
+export const PAYLOADS: readonly { value: string; label: string; text: string }[] = [
+  { value: '', label: 'Whatever it needs', text: '' },
+  { value: 'diff', label: 'Only the git diff', text: 'only the git diff of the change (git diff)' },
+  { value: 'failures', label: 'Only what failed', text: 'only what failed: the failing checks, their error output and the lines they point at' },
+  { value: 'summary', label: 'A short summary', text: 'a short summary of what the step before did and found, not its whole transcript' },
+  { value: 'verdict', label: 'Just the verdict', text: 'just the verdict line (VERDICT: PASS or FAIL) and the blocking issues, nothing else' },
+]
+
+/** A wire's payload in words for the run prompt; '' hands on whatever is needed. */
+export function payloadText(payload: string): string {
+  return PAYLOADS.find(p => p.value === payload)?.text ?? payload
+}
+
+/** A wire's short label: the preset's, or the custom text cut short. */
+export function whenShort(when: string): string {
+  const preset = WHEN_PRESETS.find(p => p.when === when)
+  if (preset !== undefined) return preset.short
+  return when.length > 22 ? `if ${when.slice(0, 21)}…` : `if ${when}`
+}
+
+export function whenColor(when: string): string {
+  return WHEN_PRESETS.find(p => p.when === when)?.color ?? CUSTOM_WHEN_COLOR
+}
+
+/** A node's footprint on the canvas, as the editor and the mini chart draw it. */
+export const NODE_W = 240
+export const NODE_H = 104
+const COL = 320
+const ROW = 130
+
+
+const CI_PROMPT = `You watch CI for a change that was just pushed or published.
+
+Find the CI run for the latest pushed commit (on GitHub: \`gh run list --limit 5\`, then \`gh run watch <id> --exit-status\`). Wait until it finishes. Do not re-run, cancel or change anything.
+
+If it passes, say so and give the run URL. If it fails, name the failing job and step and quote the most relevant ~30 log lines (\`gh run view <id> --log-failed\`).
+
+End your report with exactly one line: VERDICT: PASS or VERDICT: FAIL.`
+
+function node(fields: Partial<FlowNode> & Pick<FlowNode, 'id' | 'title' | 'kind'>): FlowNode {
+  return {
+    model: fields.kind === 'subagent' ? 'sonnet' : 'inherit',
+    task: '',
+    prompt: '',
+    enabled: true,
+    askFirst: false,
+    readOnly: fields.kind === 'subagent',
+    x: 0,
+    y: 0,
+    collapsed: false,
+    participants: fields.kind === 'discussion' ? defaultParticipants() : [],
+    rounds: 2,
+    squad: '',
+    effort: '',
+    command: '',
+    members: [],
+    ...fields,
+  }
+}
+
+function edge(from: string, to: string, kind: EdgeKind, fields: Partial<FlowEdge> = {}): FlowEdge {
+  return { from, to, kind, when: '', max: 2, onLimit: 'ask', payload: '', askBack: true, ...fields }
+}
+
+const PASS = WHEN_PRESETS[1]?.when ?? ''
+const FAIL = WHEN_PRESETS[2]?.when ?? ''
+
+/** The squad a new flow starts with, to show what one is. */
+export function exampleSquad(): Squad {
+  return {
+    id: 'review-squad',
+    name: 'Review squad',
+    leader: 0,
+    agents: [
+      { name: 'Lead', model: 'opus', role: 'Plans the review, splits it between the others, and weighs their findings into one verdict.', readOnly: true, effort: '' },
+      { name: 'Security', model: 'sonnet', role: 'Looks for injection, leaked secrets, unsafe input handling and permission mistakes.', readOnly: true, effort: '' },
+      { name: 'Tests', model: 'haiku', role: 'Checks that the change is tested, runs the tests, and names what is not covered.', readOnly: true, effort: '' },
+    ],
+  }
+}
+
+/**
+ * A full product team, one of each role (from a Multica roster: its numbered and
+ * "fast" workers are the same role, so the lead runs the one Worker in parallel instead).
+ */
+export function coreTeam(): Squad {
+  const a = (name: string, model: string, role: string, readOnly: boolean, effort = ''): SquadAgent => ({ name, model, role, readOnly, effort })
+  return {
+    id: 'core-team',
+    name: 'Core team',
+    leader: 0,
+    agents: [
+      a('CTO', 'opus', 'Leads the team: turns the task into a plan, decides the technical approach, splits the work between the others (the Worker can take several parts at once), and signs off on the result.', true, 'high'),
+      a('Product manager', 'sonnet', 'Turns the task into a short spec: who it is for, what done looks like, acceptance criteria, and what is out of scope.', true),
+      a('Worker', 'sonnet', 'Writes and changes the code for the part it is given, with tests, and reports what changed and where.', false),
+      a('Code reviewer', 'opus', 'Reviews the changes for bugs, edge cases, security problems and missing tests; blocking issues first, each with file:line and a fix.', true),
+      a('QA tester', 'sonnet', 'Tests the change end to end the way a user would: runs the app, tries the main paths and the edge cases, and reports what broke with steps to reproduce.', true),
+      a('UI designer', 'sonnet', 'Designs and builds the interface parts: layout, states, spacing and accessibility, matching the look the project already has.', false),
+      a('Copy & docs', 'haiku', 'Writes the words: UI copy, error messages, README and changelog entries, short and factual.', false),
+      a('Release ops', 'sonnet', 'Ships it: versioning, changelog, commit, push, publish and watching CI, following how this project releases.', false),
+    ],
+  }
+}
+
+/** What the sidebar's + offers: an empty squad, or a ready team. */
+export const SQUAD_TEMPLATES: readonly { id: string; label: string; make: () => Squad }[] = [
+  { id: 'core-team', label: 'Core team (8 roles)', make: coreTeam },
+  { id: 'review-squad', label: 'Review squad', make: exampleSquad },
+]
+
+export function defaultFlow(): Flow {
+  return {
+    everyPrompt: false,
+    squads: [exampleSquad(), coreTeam()],
+    checkpoint: false,
+    nodes: [
+      node({
+        id: 'write',
+        title: 'Write the code',
+        kind: 'main',
+        task: 'Implement the task. Keep the change focused and add or update tests for new behaviour.',
+        x: 0,
+        y: 0,
+      }),
+      node({
+        id: 'review',
+        title: 'Review the code',
+        // The review squad: Lead splits the review between Security and Tests.
+        kind: 'squad',
+        squad: 'review-squad',
+        model: 'sonnet',
+        task: 'Review the changed code for bugs, edge cases, security problems and missing tests. Report blocking issues first.',
+        x: COL,
+        y: 0,
+      }),
+      node({
+        id: 'fix',
+        title: 'Fix bugs & test',
+        kind: 'main',
+        task: 'Fix every blocking issue the review found (and cheap non-blocking ones), then run the tests and linters and fix what fails.',
+        x: 2 * COL,
+        y: ROW,
+      }),
+      node({
+        id: 'publish',
+        title: 'Publish',
+        kind: 'main',
+        task: 'Commit, push and publish the change the way this project releases.',
+        askFirst: true,
+        x: 2 * COL,
+        y: 0,
+      }),
+      node({
+        id: 'ci',
+        title: 'Watch CI',
+        kind: 'subagent',
+        model: 'haiku',
+        task: 'Watch the CI run for the pushed commit until it finishes and report pass or fail, with the failing log lines.',
+        prompt: CI_PROMPT,
+        x: 3 * COL,
+        y: 0,
+      }),
+    ],
+    edges: [
+      edge('write', 'review', 'next'),
+      edge('review', 'publish', 'next', { when: PASS }),
+      edge('review', 'fix', 'next', { when: FAIL }),
+      // Past two rounds, stop looping and open a draft PR that lists what is left.
+      edge('fix', 'review', 'loop', { max: 2, onLimit: 'draft-pr' }),
+      edge('publish', 'ci', 'next'),
+      // A broken build goes back to be fixed, with only what failed.
+      edge('ci', 'fix', 'loop', { when: FAIL, max: 2, onLimit: 'ask', payload: 'failures' }),
+    ],
+  }
+}
+
+export function emptyRun(): FlowRun {
+  return { task: '', isActive: false, current: null, statuses: {}, runs: {}, note: '', started: {}, ended: {}, tokens: {}, trace: {}, checkpoint: '', from: '', messages: [] }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function str(value: unknown, fallback: string): string {
+  return typeof value === 'string' ? value : fallback
+}
+
+function bool(value: unknown, fallback: boolean): boolean {
+  return typeof value === 'boolean' ? value : fallback
+}
+
+function num(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback
+}
+
+export function clampLoops(n: number): number {
+  return Math.min(MAX_LOOPS, Math.max(1, Math.round(n)))
+}
+
+/** An agent-type-safe id: lowercase letters, digits and hyphens, at most 40. */
+function slug(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40)
+    .replace(/-+$/g, '')
+}
+
+function uniqueId(flow: Flow, wanted: string): string {
+  const base = slug(wanted) || 'step'
+  const taken = new Set(flow.nodes.map(n => n.id))
+  if (!taken.has(base)) return base
+  for (let i = 2; ; i += 1) {
+    const id = `${base}-${i}`
+    if (!taken.has(id)) return id
+  }
+}
+
+/** True when a model alias/id is a Haiku model. */
+export function isHaikuModel(model: string): boolean {
+  return /haiku/i.test(model)
+}
+
+/** Whether Claude's skills should be preloaded for an agent (default on, except Haiku). */
+export function preloadSkillsOn(a: { model: string; preloadSkills?: boolean }): boolean {
+  return a.preloadSkills !== undefined ? a.preloadSkills : !isHaikuModel(a.model)
+}
+
+/** Validates an optional list of skill names (`null` clears back to undefined = all skills). */
+function skillsFrom(raw: unknown, fallback?: string[]): string[] | undefined {
+  if (raw === null) return undefined
+  if (raw === undefined) return fallback
+  if (!Array.isArray(raw)) return fallback
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of raw) {
+    if (out.length >= 200) break
+    if (typeof item !== 'string') continue
+    const name = item.trim().slice(0, 120)
+    if (name === '' || seen.has(name)) continue
+    seen.add(name)
+    out.push(name)
+  }
+  return out
+}
+
+/** The fields a node may be given from outside (the editor), each checked. */
+function participantsFrom(raw: unknown, fallback: Participant[]): Participant[] {
+  if (!Array.isArray(raw)) return fallback
+  return raw
+    .filter(isRecord)
+    .slice(0, MAX_PARTICIPANTS)
+    .map((p, i) => {
+      const skills = skillsFrom(p.skills)
+      const runner = runnerOf(p.runner)
+      return {
+        name: str(p.name, '').trim().slice(0, 40) || `Agent ${i + 1}`,
+        model: str(p.model, 'sonnet').slice(0, 80) || 'sonnet',
+        role: str(p.role, '').slice(0, 2000),
+        effort: effortOf(p.effort),
+        ...(typeof p.preloadSkills === 'boolean' ? { preloadSkills: p.preloadSkills } : {}),
+        ...(skills !== undefined ? { skills } : {}),
+        ...(runner !== undefined ? { runner } : {}),
+      }
+    })
+}
+
+function squadAgentFrom(raw: unknown, i: number, base?: SquadAgent): SquadAgent | undefined {
+  if (!isRecord(raw)) return base
+  const preloadSkills = raw.preloadSkills === null ? undefined : typeof raw.preloadSkills === 'boolean' ? raw.preloadSkills : base?.preloadSkills
+  const skills = skillsFrom(raw.skills, base?.skills)
+  const runner = runnerOf(raw.runner, base?.runner)
+  return {
+    name: str(raw.name, base?.name ?? '').trim().slice(0, 40) || base?.name || `Agent ${i + 1}`,
+    model: str(raw.model, base?.model ?? 'sonnet').slice(0, 80) || 'sonnet',
+    role: str(raw.role, base?.role ?? '').slice(0, 2000),
+    readOnly: bool(raw.readOnly, base?.readOnly ?? true),
+    effort: effortOf(raw.effort, base?.effort ?? ''),
+    ...(bool(raw.shareMemory, base?.shareMemory ?? true) ? {} : { shareMemory: false }),
+    ...(preloadSkills !== undefined ? { preloadSkills } : {}),
+    ...(skills !== undefined ? { skills } : {}),
+    ...(runner !== undefined ? { runner } : {}),
+  }
+}
+
+/** A squad as the editor or the store gives it, each field checked. */
+function squadFrom(raw: unknown, base: Squad): Squad {
+  if (!isRecord(raw)) return base
+  const agents = Array.isArray(raw.agents)
+    ? raw.agents
+        .slice(0, MAX_SQUAD_AGENTS)
+        .map((a, i) => squadAgentFrom(a, i, base.agents[i]))
+        .filter((a): a is SquadAgent => a !== undefined)
+    : base.agents
+  const leader = Math.round(num(raw.leader, base.leader))
+  return {
+    id: base.id,
+    name: str(raw.name, base.name).trim().slice(0, 60) || base.name,
+    agents,
+    leader: agents.length === 0 ? 0 : Math.min(agents.length - 1, Math.max(0, leader)),
+  }
+}
+
+function squadsFrom(raw: unknown): Squad[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const squads: Squad[] = []
+  for (const item of raw.slice(0, MAX_SQUADS)) {
+    if (!isRecord(item)) continue
+    const id = slug(str(item.id, ''))
+    if (id === '' || seen.has(id)) continue
+    seen.add(id)
+    squads.push(squadFrom(item, { id, name: id, agents: [], leader: 0 }))
+  }
+  return squads
+}
+
+export function nodeFields(raw: Record<string, unknown>, base: FlowNode): FlowNode {
+  const kind: NodeKind =
+    raw.kind === 'subagent' || raw.kind === 'main' || raw.kind === 'discussion' || raw.kind === 'squad' || raw.kind === 'shell' || raw.kind === 'advisor' || raw.kind === 'report' ? raw.kind : base.kind
+  // Turning a step into a discussion gives it two voices to start from.
+  const participants = participantsFrom(
+    raw.participants,
+    kind === 'discussion' && base.participants.length === 0 ? defaultParticipants() : base.participants,
+  )
+  const preloadSkills = raw.preloadSkills === null ? undefined : typeof raw.preloadSkills === 'boolean' ? raw.preloadSkills : base.preloadSkills
+  const skills = skillsFrom(raw.skills, base.skills)
+  const runner = runnerOf(raw.runner, base.runner)
+  const { preloadSkills: _oldPre, skills: _oldSk, runner: _oldRun, ...baseRest } = base
+  return {
+    ...baseRest,
+    kind,
+    title: str(raw.title, base.title).slice(0, 80) || base.title,
+    model: str(raw.model, base.model).slice(0, 80) || base.model,
+    task: str(raw.task, base.task).slice(0, 4000),
+    prompt: str(raw.prompt, base.prompt).slice(0, 20000),
+    enabled: bool(raw.enabled, base.enabled),
+    askFirst: bool(raw.askFirst, base.askFirst),
+    readOnly: bool(raw.readOnly, base.readOnly),
+    x: Math.round(num(raw.x, base.x)),
+    y: Math.round(num(raw.y, base.y)),
+    collapsed: bool(raw.collapsed, base.collapsed),
+    participants,
+    rounds: Math.min(MAX_ROUNDS, Math.max(1, Math.round(num(raw.rounds, base.rounds)))),
+    squad: slug(str(raw.squad, base.squad)),
+    effort: effortOf(raw.effort, base.effort),
+    command: str(raw.command, base.command).slice(0, 2000),
+    members: membersFrom(raw.members, base.members),
+    ...(raw.shareMemory !== undefined || base.shareMemory !== undefined ? { shareMemory: bool(raw.shareMemory, base.shareMemory ?? true) } : {}),
+    ...(preloadSkills !== undefined ? { preloadSkills } : {}),
+    ...(skills !== undefined ? { skills } : {}),
+    ...(runner !== undefined ? { runner } : {}),
+  }
+}
+
+/** A squad step's chosen agents: places in the squad's list, each once, in order. */
+function membersFrom(raw: unknown, fallback: number[]): number[] {
+  if (!Array.isArray(raw)) return fallback
+  const picked = raw.filter((i): i is number => Number.isInteger(i) && i >= 0 && i < MAX_SQUAD_AGENTS)
+  return [...new Set(picked)].slice(0, MAX_SQUAD_AGENTS)
+}
+
+/** The agents of the squad that do a squad step, by place: its chosen ones, else all. */
+export function teamOf(q: Squad, n: FlowNode): number[] {
+  const chosen = n.members.filter(i => i < q.agents.length)
+  return chosen.length > 0 ? chosen : q.agents.map((_, i) => i)
+}
+
+/** Per-agent ask conditions on an advise wire, each checked. */
+function whenByAgentFrom(raw: unknown, fallback?: Record<string, string>): Record<string, string> | undefined {
+  if (raw === undefined) return fallback
+  if (!isRecord(raw)) return undefined
+  const out: Record<string, string> = {}
+  let count = 0
+  for (const [k, v] of Object.entries(raw)) {
+    if (count >= MAX_PARTICIPANTS) break
+    const name = k.trim().slice(0, 40)
+    if (name === '' || typeof v !== 'string') continue
+    out[name] = v.trim().slice(0, 300)
+    count += 1
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+/** The fields a wire may be given from outside, each checked. */
+export function edgeFields(raw: Record<string, unknown>, base: FlowEdge): FlowEdge {
+  const limit = LIMITS.find(l => l.value === raw.onLimit)?.value
+  const whenByAgent = whenByAgentFrom(raw.whenByAgent, base.whenByAgent)
+  const { whenByAgent: _old, ...rest } = base
+  return {
+    ...rest,
+    when: str(raw.when, base.when).trim().slice(0, 300),
+    max: clampLoops(num(raw.max, base.max)),
+    onLimit: limit ?? base.onLimit,
+    payload: str(raw.payload, base.payload).trim().slice(0, 300),
+    askBack: bool(raw.askBack, base.askBack),
+    ...(whenByAgent !== undefined ? { whenByAgent } : {}),
+  }
+}
+
+/**
+ * Keeps the edges a graph can run: both ends present, one wire per pair of
+ * steps, and no `next` wire that closes a cycle (that is what loop wires are for).
+ */
+function cleanEdges(nodes: readonly FlowNode[], edges: readonly FlowEdge[]): FlowEdge[] {
+  const ids = new Set(nodes.map(n => n.id))
+  const kindOf = new Map(nodes.map(n => [n.id, n.kind]))
+  const kept: FlowEdge[] = []
+  const seen = new Set<string>()
+  for (const e of edges) {
+    // One wire per pair of steps: a next and a loop between the same two would contradict.
+    const key = `${e.from}>${e.to}`
+    if (!ids.has(e.from) || !ids.has(e.to) || seen.has(key)) continue
+    if (e.kind === 'next' && (e.from === e.to || reaches(kept, e.to, e.from))) continue
+    // Advisors and report cards are not steps: only advise/report wires touch them.
+    const from = kindOf.get(e.from), to = kindOf.get(e.to)
+    if (e.kind === 'advise') {
+      if (from !== 'advisor' || to === 'advisor' || to === 'report' || to === 'shell') continue
+    } else if (e.kind === 'report') {
+      if (from !== 'report' || to === 'advisor' || to === 'report') continue
+    } else if (from === 'advisor' || to === 'advisor' || from === 'report' || to === 'report') {
+      continue
+    }
+    seen.add(key)
+    kept.push({ ...e })
+  }
+  return kept
+}
+
+/** Whether `next` wires lead from `start` to `goal`. */
+function reaches(edges: readonly FlowEdge[], start: string, goal: string): boolean {
+  const stack = [start]
+  const seen = new Set<string>()
+  while (stack.length > 0) {
+    const at = stack.pop() as string
+    if (at === goal) return true
+    if (seen.has(at)) continue
+    seen.add(at)
+    for (const e of edges) if (e.kind === 'next' && e.from === at) stack.push(e.to)
+  }
+  return false
+}
+
+/** Reads a stored flow, filling in what an older version did not keep; a value that is no flow is the default. */
+export function normalizeFlow(stored: unknown): Flow {
+  if (!isRecord(stored) || !Array.isArray(stored.nodes) || !Array.isArray(stored.edges)) {
+    return defaultFlow()
+  }
+  // A flow from before wires carried conditions kept its loop on the node: start from the new default.
+  if (stored.nodes.some(n => isRecord(n) && 'loopMax' in n)) return defaultFlow()
+  const nodes: FlowNode[] = []
+  const seen = new Set<string>()
+  for (const raw of stored.nodes) {
+    if (!isRecord(raw)) continue
+    const id = slug(str(raw.id, ''))
+    if (id === '' || seen.has(id)) continue
+    seen.add(id)
+    const kind: NodeKind = raw.kind === 'subagent' || raw.kind === 'discussion' || raw.kind === 'squad' || raw.kind === 'shell' || raw.kind === 'advisor' || raw.kind === 'report' ? raw.kind : 'main'
+    nodes.push(nodeFields(raw, node({ id, title: id, kind })))
+  }
+  const edges: FlowEdge[] = []
+  for (const raw of stored.edges) {
+    if (!isRecord(raw)) continue
+    const kind: EdgeKind = raw.kind === 'loop' ? 'loop' : raw.kind === 'advise' ? 'advise' : raw.kind === 'report' ? 'report' : 'next'
+    edges.push(edgeFields(raw, edge(slug(str(raw.from, '')), slug(str(raw.to, '')), kind)))
+  }
+  // A flow kept before squads came has none: it gets the example one to start from.
+  const squads = Array.isArray(stored.squads) ? squadsFrom(stored.squads) : [exampleSquad()]
+  const blocks = cleanBlocks(nodes, blocksFrom(stored.blocks))
+  const library = libraryFrom(stored.library)
+  const extraModels = Array.isArray(stored.extraModels)
+    ? [...new Set(stored.extraModels.filter((x): x is string => typeof x === 'string').map(x => x.trim().slice(0, 120)).filter(Boolean))].slice(0, 64)
+    : []
+  return {
+    nodes,
+    edges: cleanEdges(nodes, edges),
+    everyPrompt: bool(stored.everyPrompt, false),
+    squads,
+    checkpoint: bool(stored.checkpoint, false),
+    ...(bool(stored.auto, false) ? { auto: true } : {}),
+    ...(stored.tailorHandoff === false ? { tailorHandoff: false } : {}),
+    ...(extraModels.length > 0 ? { extraModels } : {}),
+    ...memoryFrom(stored.memory),
+    ...(blocks.length > 0 ? { blocks } : {}),
+    ...(library.length > 0 ? { library } : {}),
+  }
+}
+
+// ------------------------------------------------------------------ blocks
+
+export const MAX_LIBRARY = 24
+
+function blocksFrom(raw: unknown): FlowBlock[] {
+  if (!Array.isArray(raw)) return []
+  return raw.filter(isRecord).map(b => ({
+    id: slug(str(b.id, '')) || 'block',
+    title: str(b.title, '').trim().slice(0, 60) || 'Block',
+    nodes: Array.isArray(b.nodes) ? b.nodes.filter((x): x is string => typeof x === 'string') : [],
+  }))
+}
+
+/** Blocks hold only cards that exist, each card in one block at most; an empty block goes. */
+function cleanBlocks(nodes: readonly FlowNode[], blocks: readonly FlowBlock[]): FlowBlock[] {
+  const ids = new Set(nodes.map(n => n.id))
+  const taken = new Set<string>()
+  const seenIds = new Set<string>()
+  const out: FlowBlock[] = []
+  for (const b of blocks) {
+    if (seenIds.has(b.id)) continue
+    const kept = b.nodes.filter(id => ids.has(id) && !taken.has(id))
+    for (const id of kept) taken.add(id)
+    if (kept.length === 0) continue
+    seenIds.add(b.id)
+    out.push({ ...b, nodes: kept })
+  }
+  return out
+}
+
+function libraryFrom(raw: unknown): SavedBlock[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter(isRecord)
+    .slice(0, MAX_LIBRARY)
+    .map(b => {
+      const nodes: FlowNode[] = (Array.isArray(b.nodes) ? b.nodes : []).filter(isRecord).map(n => {
+        const kind = (['main', 'subagent', 'discussion', 'squad', 'shell', 'advisor', 'report'] as const).find(k => k === n.kind) ?? 'main'
+        return nodeFields(n, node({ id: slug(str(n.id, '')) || 'step', title: str(n.title, 'Step'), kind }))
+      })
+      const edges: FlowEdge[] = (Array.isArray(b.edges) ? b.edges : []).filter(isRecord).map(e => {
+        const kind: EdgeKind = e.kind === 'loop' ? 'loop' : e.kind === 'advise' ? 'advise' : e.kind === 'report' ? 'report' : 'next'
+        return edgeFields(e, edge(slug(str(e.from, '')), slug(str(e.to, '')), kind))
+      })
+      return { id: slug(str(b.id, '')) || 'saved', title: str(b.title, '').trim().slice(0, 60) || 'Block', nodes, edges: cleanEdges(nodes, edges) }
+    })
+    .filter(b => b.nodes.length > 0)
+}
+
+function uniqueBlockId(taken: readonly { id: string }[], wanted: string): string {
+  const base = slug(wanted) || 'block'
+  const ids = new Set(taken.map(b => b.id))
+  if (!ids.has(base)) return base
+  for (let i = 2; ; i += 1) if (!ids.has(`${base}-${i}`)) return `${base}-${i}`
+}
+
+/** The advisor cards a step's agents may ask, with when they may ask (optionally per advisor agent). */
+export function advisorsOf(flow: Flow, n: FlowNode): { advisor: FlowNode; when: string; whenByAgent?: Record<string, string> }[] {
+  if (n.kind === 'advisor' || n.kind === 'report' || n.kind === 'shell') return []
+  return flow.edges.flatMap(e => {
+    if (e.kind !== 'advise' || e.to !== n.id) return []
+    const advisor = flow.nodes.find(x => x.id === e.from)
+    return advisor !== undefined && advisor.kind === 'advisor' && advisor.enabled && advisor.participants.length > 0
+      ? [{ advisor, when: e.when, ...(e.whenByAgent !== undefined ? { whenByAgent: e.whenByAgent } : {}) }]
+      : []
+  })
+}
+
+/** The report cards a step reports to when it finishes, with when and what to report. */
+export function reportsOf(flow: Flow, n: FlowNode): { report: FlowNode; when: string; payload: string }[] {
+  if (n.kind === 'advisor' || n.kind === 'report') return []
+  return flow.edges.flatMap(e => {
+    if (e.kind !== 'report' || e.to !== n.id) return []
+    const report = flow.nodes.find(x => x.id === e.from)
+    return report !== undefined && report.kind === 'report' && report.enabled && report.participants.length > 0
+      ? [{ report, when: e.when, payload: e.payload }]
+      : []
+  })
+}
+
+// ---------------------------------------------------------------- the graph
+
+/** Every node, in the order the workflow runs them: `next` wires first, then left to right, top to bottom. */
+export function ordered(flow: Flow): FlowNode[] {
+  // Advisors and report cards are not steps: they never run in order.
+  const steps = flow.nodes.filter(n => n.kind !== 'advisor' && n.kind !== 'report')
+  const indegree = new Map(steps.map(n => [n.id, 0]))
+  for (const e of flow.edges) if (e.kind === 'next') indegree.set(e.to, (indegree.get(e.to) ?? 0) + 1)
+  const byPlace = (a: FlowNode, b: FlowNode) => a.x - b.x || a.y - b.y
+  const ready = steps.filter(n => indegree.get(n.id) === 0).sort(byPlace)
+  const out: FlowNode[] = []
+  while (ready.length > 0) {
+    const n = ready.shift() as FlowNode
+    out.push(n)
+    for (const e of flow.edges) {
+      if (e.kind !== 'next' || e.from !== n.id) continue
+      const left = (indegree.get(e.to) ?? 0) - 1
+      indegree.set(e.to, left)
+      const to = flow.nodes.find(x => x.id === e.to)
+      if (left === 0 && to !== undefined) {
+        ready.push(to)
+        ready.sort(byPlace)
+      }
+    }
+  }
+  // A cycle cleanEdges let through (none should): keep its nodes all the same.
+  for (const n of steps) if (!out.includes(n)) out.push(n)
+  return out
+}
+
+/** The number each enabled step has in the editor, the chart and the run prompt. */
+export function stepNumbers(flow: Flow): Map<string, number> {
+  return new Map(
+    ordered(flow)
+      .filter(n => n.enabled)
+      .map((n, i) => [n.id, i + 1]),
+  )
+}
+
+/**
+ * The wires into a step from enabled steps, passing through any step that is
+ * switched off; a wire keeps the first condition met on the way.
+ */
+export function incoming(flow: Flow, id: string): { from: FlowNode; when: string; payload: string; askBack: boolean }[] {
+  const found = new Map<string, { from: FlowNode; when: string; payload: string; askBack: boolean }>()
+  const seen = new Set<string>()
+  const walk = (to: string, when: string, payload: string, askBack: boolean) => {
+    for (const e of flow.edges) {
+      if (e.kind !== 'next' || e.to !== to || seen.has(e.from)) continue
+      seen.add(e.from)
+      const from = flow.nodes.find(n => n.id === e.from)
+      if (from === undefined) continue
+      const cond = when || e.when
+      const hand = payload || e.payload
+      const ask = askBack && e.askBack
+      if (from.enabled) found.set(from.id, { from, when: cond, payload: hand, askBack: ask })
+      else walk(from.id, cond, hand, ask)
+    }
+  }
+  walk(id, '', '', true)
+  return [...found.values()]
+}
+
+/** The loop wires out of a step whose both ends are switched on, with their targets. */
+export function loopsOf(flow: Flow, n: FlowNode): { wire: FlowEdge; to: FlowNode }[] {
+  if (!n.enabled) return []
+  return flow.edges.flatMap(wire => {
+    if (wire.kind !== 'loop' || wire.from !== n.id) return []
+    const to = flow.nodes.find(x => x.id === wire.to)
+    return to?.enabled === true ? [{ wire, to }] : []
+  })
+}
+
+// Arrange: cards read left to right like a sentence: one column per step of the run,
+// steps that run side by side stacked in their column, a long run wrapping onto the
+// next line, and each advisor just above the steps it answers.
+const LAYOUT = { col: 340, gapY: 56, line: 140, perLine: 6, advisorGap: 80 }
+
+/** About how tall a card draws, by what it shows: its header, its agents and its settings rows. */
+function cardHeight(n: FlowNode): number {
+  if (n.collapsed) return 60
+  const rows = { main: 4, subagent: 6, discussion: 4, squad: 4, shell: 3, advisor: 2, report: 2 }[n.kind]
+  const chips = n.kind === 'squad' || n.kind === 'advisor' || n.kind === 'report' || n.kind === 'discussion' || n.kind === 'main' ? 30 : 0
+  return 110 + chips + rows * 29
+}
+
+export function autoLayout(flow: Flow): Flow {
+  const order = ordered(flow)
+  const depth = new Map<string, number>()
+  for (const n of order) {
+    const before = flow.edges.filter(e => e.kind === 'next' && e.to === n.id).map(e => depth.get(e.from) ?? 0)
+    depth.set(n.id, before.length === 0 ? 0 : Math.max(...before) + 1)
+  }
+  // Columns, then lines of LAYOUT.perLine columns each.
+  const cols = new Map<number, FlowNode[]>()
+  for (const n of order) {
+    const d = depth.get(n.id) ?? 0
+    cols.set(d, [...(cols.get(d) ?? []), n])
+  }
+  const place = new Map<string, { x: number; y: number }>()
+  const colHeight = (list: FlowNode[]) => list.reduce((h, n) => h + cardHeight(n) + LAYOUT.gapY, -LAYOUT.gapY)
+  const lines = Math.ceil((Math.max(-1, ...cols.keys()) + 1) / LAYOUT.perLine)
+  // Room above the first line for the advisors.
+  const advisors = flow.nodes.filter(n => n.kind === 'advisor')
+  const advisorRoom = advisors.length ? Math.max(...advisors.map(cardHeight)) + LAYOUT.advisorGap : 0
+  let top = advisorRoom
+  for (let line = 0; line < lines; line += 1) {
+    let tallest = 0
+    for (let c = 0; c < LAYOUT.perLine; c += 1) {
+      const list = cols.get(line * LAYOUT.perLine + c) ?? []
+      let y = top
+      for (const n of list) {
+        place.set(n.id, { x: c * LAYOUT.col, y })
+        y += cardHeight(n) + LAYOUT.gapY
+      }
+      tallest = Math.max(tallest, colHeight(list))
+    }
+    top += tallest + LAYOUT.line
+  }
+  // Each advisor over the middle of the steps it answers, shifted right past another.
+  const taken: number[] = []
+  for (const a of advisors) {
+    const xs = flow.edges.filter(e => e.kind === 'advise' && e.from === a.id).map(e => place.get(e.to)?.x).filter((x): x is number => x !== undefined)
+    let x = xs.length ? Math.round((Math.min(...xs) + Math.max(...xs)) / 2 / 10) * 10 : 0
+    while (taken.some(t => Math.abs(t - x) < LAYOUT.col)) x += LAYOUT.col
+    taken.push(x)
+    place.set(a.id, { x, y: advisorRoom - LAYOUT.advisorGap - cardHeight(a) })
+  }
+  // Report cards sit neatly below the steps they collect reports from.
+  const reports = flow.nodes.filter(n => n.kind === 'report')
+  const takenRep: number[] = []
+  for (const r of reports) {
+    const xs = flow.edges.filter(e => e.kind === 'report' && e.from === r.id).map(e => place.get(e.to)?.x).filter((x): x is number => x !== undefined)
+    let x = xs.length ? Math.round((Math.min(...xs) + Math.max(...xs)) / 2 / 10) * 10 : 0
+    while (takenRep.some(t => Math.abs(t - x) < LAYOUT.col)) x += LAYOUT.col
+    takenRep.push(x)
+    place.set(r.id, { x, y: top - LAYOUT.line + LAYOUT.advisorGap })
+  }
+  return { ...flow, nodes: flow.nodes.map(n => ({ ...n, ...(place.get(n.id) ?? {}) })) }
+}
+
+// -------------------------------------------------------------- editor ops
+
+/** One change the editor asks for. */
+export type FlowOp =
+  | { op: 'move'; id: string; x: number; y: number }
+  | { op: 'patch'; id: string; set: Record<string, unknown> }
+  | { op: 'add'; kind: NodeKind; x: number; y: number; squad?: string; members?: number[] }
+  | { op: 'remove'; id: string }
+  | { op: 'link'; from: string; to: string; kind: EdgeKind }
+  | { op: 'unlink'; from: string; to: string; kind: EdgeKind }
+  | { op: 'edge'; from: string; to: string; set: Record<string, unknown> }
+  | { op: 'arrange' }
+  | { op: 'reset' }
+  | { op: 'every'; on: boolean }
+  | { op: 'checkpoint'; on: boolean }
+  | { op: 'auto'; on: boolean }
+  | { op: 'tailor-handoff'; on: boolean }
+  | { op: 'extra-models'; models: string[] }
+  | { op: 'memory'; team?: boolean; subagents?: boolean }
+  | { op: 'squad'; action: 'add' | 'patch' | 'remove'; id: string; set: Record<string, unknown> }
+  | { op: 'squad-agent'; action: 'add' | 'patch' | 'remove' | 'lead'; squad: string; index: number; set: Record<string, unknown> }
+  | { op: 'move-many'; moves: { id: string; x: number; y: number }[] }
+  | { op: 'remove-many'; ids: string[] }
+  | { op: 'block'; action: 'add' | 'rename' | 'ungroup' | 'leave' | 'join' | 'save'; id: string; title: string; nodes: string[] }
+  | { op: 'library'; action: 'insert' | 'rename' | 'remove'; id: string; title: string; x: number; y: number }
+
+/** Reads an op the editor sent; undefined for anything else. */
+export function parseOp(raw: unknown): FlowOp | undefined {
+  if (!isRecord(raw)) return undefined
+  const id = str(raw.id, '')
+  const kind: EdgeKind = raw.kind === 'loop' ? 'loop' : raw.kind === 'advise' ? 'advise' : raw.kind === 'report' ? 'report' : 'next'
+  const ids = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, 200) : [])
+  switch (raw.op) {
+    case 'move-many':
+      return {
+        op: 'move-many',
+        moves: (Array.isArray(raw.moves) ? raw.moves : []).filter(isRecord).slice(0, 200).map(m => ({ id: str(m.id, ''), x: num(m.x, 0), y: num(m.y, 0) })),
+      }
+    case 'remove-many':
+      return { op: 'remove-many', ids: ids(raw.ids) }
+    case 'block': {
+      const actions = ['add', 'rename', 'ungroup', 'leave', 'join', 'save'] as const
+      const action = actions.find(a => a === raw.action)
+      return action === undefined ? undefined : { op: 'block', action, id: str(raw.id, ''), title: str(raw.title, '').trim().slice(0, 60), nodes: ids(raw.nodes) }
+    }
+    case 'library': {
+      const actions = ['insert', 'rename', 'remove'] as const
+      const action = actions.find(a => a === raw.action)
+      return action === undefined ? undefined : { op: 'library', action, id: str(raw.id, ''), title: str(raw.title, '').trim().slice(0, 60), x: num(raw.x, 0), y: num(raw.y, 0) }
+    }
+    case 'move':
+      return { op: 'move', id, x: num(raw.x, 0), y: num(raw.y, 0) }
+    case 'patch':
+      return isRecord(raw.set) ? { op: 'patch', id, set: raw.set } : undefined
+    case 'add':
+      return {
+        op: 'add',
+        kind: raw.kind === 'main' || raw.kind === 'discussion' || raw.kind === 'squad' || raw.kind === 'shell' || raw.kind === 'advisor' || raw.kind === 'report' ? raw.kind : 'subagent',
+        x: num(raw.x, 0),
+        y: num(raw.y, 0),
+        squad: str(raw.squad, ''),
+        members: membersFrom(raw.members, []),
+      }
+    case 'remove':
+      return { op: 'remove', id }
+    case 'link':
+    case 'unlink':
+      return { op: raw.op, from: str(raw.from, ''), to: str(raw.to, ''), kind }
+    case 'edge':
+      return isRecord(raw.set) ? { op: 'edge', from: str(raw.from, ''), to: str(raw.to, ''), set: raw.set } : undefined
+    case 'arrange':
+    case 'reset':
+      return { op: raw.op }
+    case 'every':
+      return { op: 'every', on: raw.on === true }
+    case 'checkpoint':
+      return { op: 'checkpoint', on: raw.on === true }
+    case 'auto':
+      return { op: 'auto', on: raw.on === true }
+    case 'tailor-handoff':
+      return { op: 'tailor-handoff', on: raw.on !== false }
+    case 'extra-models': {
+      const models = Array.isArray(raw.models)
+        ? [...new Set(raw.models.filter((x): x is string => typeof x === 'string').map(x => x.trim().slice(0, 120)).filter(Boolean))].slice(0, 64)
+        : []
+      return { op: 'extra-models', models }
+    }
+    case 'memory':
+      return { op: 'memory', ...(typeof raw.team === 'boolean' ? { team: raw.team } : {}), ...(typeof raw.subagents === 'boolean' ? { subagents: raw.subagents } : {}) }
+    case 'squad': {
+      const action = raw.action === 'add' || raw.action === 'remove' ? raw.action : 'patch'
+      return { op: 'squad', action, id: slug(id), set: isRecord(raw.set) ? raw.set : {} }
+    }
+    case 'squad-agent': {
+      const action = raw.action === 'add' || raw.action === 'remove' || raw.action === 'lead' ? raw.action : 'patch'
+      return { op: 'squad-agent', action, squad: slug(str(raw.squad, '')), index: Math.round(num(raw.index, -1)), set: isRecord(raw.set) ? raw.set : {} }
+    }
+    default:
+      return undefined
+  }
+}
+
+/** Applies one op; `added` names the node an `add` made. */
+export function applyOp(flow: Flow, op: FlowOp): { flow: Flow; added?: string } {
+  const withNodes = (nodes: FlowNode[], edges = flow.edges, blocks = flow.blocks ?? []): Flow => {
+    const kept = cleanBlocks(nodes, blocks)
+    const { blocks: _old, ...rest } = flow
+    return { ...rest, nodes, edges: cleanEdges(nodes, edges), ...(kept.length > 0 ? { blocks: kept } : {}) }
+  }
+  switch (op.op) {
+    case 'move-many': {
+      const at = new Map(op.moves.map(m => [m.id, m]))
+      return { flow: withNodes(flow.nodes.map(n => { const m = at.get(n.id); return m === undefined ? n : nodeFields({ x: m.x, y: m.y }, n) })) }
+    }
+    case 'remove-many': {
+      const gone = new Set(op.ids)
+      return { flow: withNodes(flow.nodes.filter(n => !gone.has(n.id))) }
+    }
+    case 'block':
+      return { flow: blockOp(flow, op, withNodes) }
+    case 'library':
+      return libraryOp(flow, op, withNodes)
+    case 'move':
+      return { flow: withNodes(flow.nodes.map(n => (n.id === op.id ? nodeFields({ x: op.x, y: op.y }, n) : n))) }
+    case 'patch':
+      return { flow: withNodes(flow.nodes.map(n => (n.id === op.id ? nodeFields(op.set, n) : n))) }
+    case 'add': {
+      const id = uniqueId(flow, op.kind === 'main' ? 'main-step' : op.kind)
+      const squad = flow.squads.find(q => q.id === op.squad) ?? flow.squads[0]
+      const members = op.kind === 'squad' && squad !== undefined ? (op.members ?? []).filter(i => i < squad.agents.length) : []
+      const title =
+        op.kind === 'squad' && squad !== undefined && members.length > 0
+          ? members.map(i => squad.agents[i]?.name ?? '').join(' + ')
+          : op.kind === 'squad' && squad !== undefined
+          ? squad.name
+          : op.kind === 'subagent'
+          ? nextSubagentName(flow)
+          : { main: 'New main-agent step', subagent: 'New subagent', discussion: 'Discussion', squad: 'Squad', shell: 'Run a command', advisor: 'Advisor', report: 'Report' }[op.kind]
+      const added = node({ id, title, kind: op.kind, x: Math.round(op.x), y: Math.round(op.y), squad: op.kind === 'squad' ? (squad?.id ?? '') : '', members })
+      return { flow: withNodes([...flow.nodes, added]), added: id }
+    }
+    case 'remove':
+      return { flow: withNodes(flow.nodes.filter(n => n.id !== op.id)) }
+    case 'link': {
+      // A new wire between the same two steps replaces the old one.
+      const edges = flow.edges.filter(e => !(e.from === op.from && e.to === op.to))
+      return { flow: withNodes(flow.nodes, [...edges, edge(op.from, op.to, op.kind)]) }
+    }
+    case 'edge':
+      return {
+        flow: withNodes(
+          flow.nodes,
+          flow.edges.map(e => (e.from === op.from && e.to === op.to ? edgeFields(op.set, e) : e)),
+        ),
+      }
+    case 'unlink':
+      return {
+        flow: withNodes(
+          flow.nodes,
+          flow.edges.filter(e => !(e.from === op.from && e.to === op.to && e.kind === op.kind)),
+        ),
+      }
+    case 'arrange':
+      return { flow: autoLayout(flow) }
+    case 'reset':
+      // The squads are the person's: a reset of the steps keeps them.
+      return { flow: { ...defaultFlow(), everyPrompt: flow.everyPrompt, squads: flow.squads, checkpoint: flow.checkpoint, ...(flow.auto ? { auto: true } : {}), ...(flow.tailorHandoff === false ? { tailorHandoff: false } : {}), ...(flow.extraModels?.length ? { extraModels: flow.extraModels } : {}), ...(flow.memory ? { memory: flow.memory } : {}), ...(flow.library ? { library: flow.library } : {}) } }
+    case 'every':
+      return { flow: { ...flow, everyPrompt: op.on } }
+    case 'checkpoint':
+      return { flow: { ...flow, checkpoint: op.on } }
+    case 'auto': {
+      const { auto: _was, ...rest } = flow
+      return { flow: op.on ? { ...rest, auto: true } : rest }
+    }
+    case 'tailor-handoff': {
+      const { tailorHandoff: _was, ...rest } = flow
+      return { flow: op.on ? rest : { ...rest, tailorHandoff: false } }
+    }
+    case 'extra-models': {
+      const { extraModels: _was, ...rest } = flow
+      return { flow: op.models.length > 0 ? { ...rest, extraModels: op.models } : rest }
+    }
+    case 'memory': {
+      const was = flow.memory ?? { team: false, subagents: false }
+      return { flow: { ...flow, memory: { team: op.team ?? was.team, subagents: op.subagents ?? was.subagents } } }
+    }
+    case 'squad':
+      return { flow: { ...flow, squads: squadOp(flow.squads, op) } }
+    case 'squad-agent':
+      return { flow: { ...flow, squads: flow.squads.map(q => (q.id === op.squad ? agentOp(q, op) : q)) } }
+  }
+}
+
+/** The memory settings as stored, each switch checked; nothing when never set. */
+function memoryFrom(raw: unknown): { memory?: { team: boolean; subagents: boolean } } {
+  return isRecord(raw) ? { memory: { team: bool(raw.team, false), subagents: bool(raw.subagents, false) } } : {}
+}
+
+/**
+ * Whether an agent of the workflow carries its memory from chat to chat: a squad
+ * member when team members share and its own switch is on; a subagent step's agent
+ * when subagents share and its step's switch is on. `name` is its agent type without
+ * the plugin's prefix.
+ */
+export function sharesMemory(flow: Flow, name: string): boolean {
+  const m = flow.memory
+  if (m === undefined) return false
+  const squad = /^sq-(.+)-(\d+)$/.exec(name)
+  if (squad !== null) {
+    const a = flow.squads.find(q => q.id === squad[1])?.agents[Number(squad[2]) - 1]
+    return m.team && a !== undefined && a.shareMemory !== false
+  }
+  const n = flow.nodes.find(x => x.id === name)
+  return m.subagents && n !== undefined && n.kind === 'subagent' && n.shareMemory !== false
+}
+
+type WithNodes = (nodes: FlowNode[], edges?: FlowEdge[], blocks?: FlowBlock[]) => Flow
+
+function blockOp(flow: Flow, op: Extract<FlowOp, { op: 'block' }>, withNodes: WithNodes): Flow {
+  const blocks = flow.blocks ?? []
+  const block = blocks.find(b => b.id === op.id)
+  switch (op.action) {
+    case 'add': {
+      // The cards leave any block they were in for the new one.
+      const members = op.nodes.filter(id => flow.nodes.some(n => n.id === id))
+      if (members.length === 0) return flow
+      const id = uniqueBlockId(blocks, op.title || 'block')
+      const others = blocks.map(b => ({ ...b, nodes: b.nodes.filter(x => !members.includes(x)) }))
+      return withNodes(flow.nodes, flow.edges, [...others, { id, title: op.title || 'Block', nodes: members }])
+    }
+    case 'join': {
+      if (block === undefined) return flow
+      const others = blocks.map(b => (b.id === block.id ? b : { ...b, nodes: b.nodes.filter(x => !op.nodes.includes(x)) }))
+      return withNodes(flow.nodes, flow.edges, others.map(b => (b.id === block.id ? { ...b, nodes: [...new Set([...b.nodes, ...op.nodes])] } : b)))
+    }
+    case 'rename':
+      return block === undefined || op.title === '' ? flow : withNodes(flow.nodes, flow.edges, blocks.map(b => (b.id === block.id ? { ...b, title: op.title } : b)))
+    case 'ungroup':
+      return withNodes(flow.nodes, flow.edges, blocks.filter(b => b.id !== op.id))
+    case 'leave':
+      return withNodes(flow.nodes, flow.edges, blocks.map(b => (b.id === op.id ? { ...b, nodes: b.nodes.filter(x => !op.nodes.includes(x)) } : b)))
+    case 'save': {
+      if (block === undefined) return flow
+      const nodes = flow.nodes.filter(n => block.nodes.includes(n.id))
+      const x0 = Math.min(...nodes.map(n => n.x)), y0 = Math.min(...nodes.map(n => n.y))
+      const inside = new Set(block.nodes)
+      const saved: SavedBlock = {
+        id: uniqueBlockId(flow.library ?? [], block.title),
+        title: block.title,
+        nodes: nodes.map(n => ({ ...n, x: n.x - x0, y: n.y - y0 })),
+        edges: flow.edges.filter(e => inside.has(e.from) && inside.has(e.to)).map(e => ({ ...e })),
+      }
+      return { ...flow, library: [...(flow.library ?? []), saved].slice(-MAX_LIBRARY) }
+    }
+  }
+}
+
+/** Places a saved block again (fresh ids, the same wires between its cards), renames or removes one. */
+function libraryOp(flow: Flow, op: Extract<FlowOp, { op: 'library' }>, withNodes: WithNodes): { flow: Flow; added?: string } {
+  const library = flow.library ?? []
+  const saved = library.find(b => b.id === op.id)
+  if (op.action === 'remove') {
+    const left = library.filter(b => b.id !== op.id)
+    const { library: _old, ...rest } = flow
+    return { flow: left.length > 0 ? { ...rest, library: left } : rest }
+  }
+  if (op.action === 'rename') {
+    return { flow: saved === undefined || op.title === '' ? flow : { ...flow, library: library.map(b => (b.id === saved.id ? { ...b, title: op.title } : b)) } }
+  }
+  if (saved === undefined) return { flow }
+  let grown: Flow = flow
+  const fresh = new Map<string, string>()
+  const added: FlowNode[] = []
+  for (const n of saved.nodes) {
+    const id = uniqueId(grown, n.id)
+    fresh.set(n.id, id)
+    const copy = { ...n, id, x: Math.round(op.x + n.x), y: Math.round(op.y + n.y) }
+    added.push(copy)
+    grown = { ...grown, nodes: [...grown.nodes, copy] }
+  }
+  const edges = saved.edges.flatMap(e => {
+    const from = fresh.get(e.from), to = fresh.get(e.to)
+    return from === undefined || to === undefined ? [] : [{ ...e, from, to }]
+  })
+  const blocks = flow.blocks ?? []
+  const block: FlowBlock = { id: uniqueBlockId(blocks, saved.title), title: saved.title, nodes: added.map(n => n.id) }
+  return { flow: withNodes(grown.nodes, [...flow.edges, ...edges], [...blocks, block]), added: added[0]?.id }
+}
+
+/** A new subagent's name: "Subagent 1", "Subagent 2"..., the first one free. */
+function nextSubagentName(flow: Flow): string {
+  const taken = new Set(flow.nodes.map(n => n.title))
+  let i = 1
+  while (taken.has(`Subagent ${i}`)) i += 1
+  return `Subagent ${i}`
+}
+
+function squadOp(squads: Squad[], op: Extract<FlowOp, { op: 'squad' }>): Squad[] {
+  if (op.action === 'remove') return squads.filter(q => q.id !== op.id)
+  if (op.action === 'patch') return squads.map(q => (q.id === op.id ? squadFrom({ ...op.set, id: q.id }, q) : q))
+  if (squads.length >= MAX_SQUADS) return squads
+  const taken = new Set(squads.map(q => q.id))
+  // From a template: a ready team, under a fresh id when one of that name is there.
+  const template = SQUAD_TEMPLATES.find(t => t.id === op.set.template)
+  if (template !== undefined) {
+    const made = template.make()
+    let tid = made.id
+    for (let i = 2; taken.has(tid); i += 1) tid = `${made.id}-${i}`
+    return [...squads, { ...made, id: tid, name: tid === made.id ? made.name : `${made.name} ${tid.slice(made.id.length + 1)}` }]
+  }
+  const name = str(op.set.name, '').trim().slice(0, 60) || 'New squad'
+  let id = slug(name) || 'squad'
+  for (let i = 2; taken.has(id); i += 1) id = `${slug(name) || 'squad'}-${i}`
+  const fresh: Squad = {
+    id,
+    name,
+    leader: 0,
+    agents: [
+      { name: 'Lead', model: 'opus', role: 'Plans the work, splits it between the others, and reviews what they did.', readOnly: true, effort: '' },
+      { name: 'Builder', model: 'sonnet', role: 'Does the part the lead gives it.', readOnly: false, effort: '' },
+    ],
+  }
+  return [...squads, fresh]
+}
+
+function agentOp(q: Squad, op: Extract<FlowOp, { op: 'squad-agent' }>): Squad {
+  const i = op.index
+  if (op.action === 'add') {
+    if (q.agents.length >= MAX_SQUAD_AGENTS) return q
+    const added = squadAgentFrom(op.set, q.agents.length, { name: `Agent ${q.agents.length + 1}`, model: 'sonnet', role: '', readOnly: true, effort: '' })
+    return added === undefined ? q : { ...q, agents: [...q.agents, added] }
+  }
+  if (i < 0 || i >= q.agents.length) return q
+  if (op.action === 'lead') return { ...q, leader: i }
+  if (op.action === 'remove') {
+    if (q.agents.length <= 1) return q
+    const agents = q.agents.filter((_, j) => j !== i)
+    const leader = i === q.leader ? 0 : i < q.leader ? q.leader - 1 : q.leader
+    return { ...q, agents, leader }
+  }
+  const patched = squadAgentFrom(op.set, i, q.agents[i])
+  return patched === undefined ? q : { ...q, agents: q.agents.map((a, j) => (j === i ? patched : a)) }
+}
+
+/** The squad a squad step uses, if it still exists. */
+export function squadOf(flow: Flow, n: FlowNode): Squad | undefined {
+  return n.kind === 'squad' ? flow.squads.find(q => q.id === n.squad) : undefined
+}
+
+// ----------------------------------------------------------------- wording
+
+export function modelLabel(model: string): string {
+  return MODELS.find(m => m.value === model)?.label ?? model
+}
+
+/** A subagent's model in words: "same model as main", "sonnet". */
+export function modelPhrase(model: string): string {
+  return model === 'inherit' ? 'same model as main' : modelLabel(model).toLowerCase()
+}
+
+export function whoLabel(n: FlowNode, flow?: Flow): string {
+  if (n.kind === 'shell') return `Shell · ${n.command.trim() || 'no command yet'}`
+  if (n.kind === 'advisor') return `Advisor · ${n.participants.length} agent${n.participants.length === 1 ? '' : 's'}`
+  if (n.kind === 'report') return `Report · ${n.participants.length} agent${n.participants.length === 1 ? '' : 's'}`
+  if (n.kind === 'squad') {
+    const q = flow === undefined ? undefined : squadOf(flow, n)
+    if (q === undefined) return 'Squad · none chosen'
+    const team = teamOf(q, n)
+    if (team.length < q.agents.length) return `${q.name} · ${team.map(i => q.agents[i]?.name ?? '').join(', ')}`
+    return `Squad · ${q.name} · ${q.agents.length} agent${q.agents.length === 1 ? '' : 's'}`
+  }
+  if (n.kind === 'discussion') {
+    return `Discussion · ${n.participants.length} agents · ${n.rounds} round${n.rounds === 1 ? '' : 's'}`
+  }
+  return n.kind === 'main'
+    ? 'Main agent'
+    : `Subagent · ${n.runner !== undefined && n.runner !== 'claude' ? `${runnerLabel(n.runner)} · ` : ''}${modelPhrase(n.model)}`
+}
+
+/** "1. Write the code (main agent)" for each enabled step, in run order. */
+export function stepList(flow: Flow): string[] {
+  return ordered(flow)
+    .filter(n => n.enabled)
+    .map((n, i) => `${i + 1}. ${n.title} (${whoLabel(n, flow).toLowerCase()})`)
+}
+
+/** The short facts the chart and the editor show for a step. */
+export function nodeTags(n: FlowNode): string[] {
+  return [
+    n.enabled ? '' : 'off',
+    n.askFirst ? 'asks first' : '',
+    n.kind === 'subagent' && n.readOnly ? 'read-only' : '',
+  ].filter(tag => tag !== '')
+}
+
+// --------------------------------------------------------------------- runs
+
+/** Applies a progress report about the whole run. */
+export function markRun(run: FlowRun, status: NodeStatus, note?: string): FlowRun {
+  const isActive = status === 'running'
+  return {
+    ...run,
+    isActive,
+    current: isActive ? run.current : null,
+    note: note ?? (isActive ? 'Running' : `Workflow ${status}`),
+  }
+}
+
+/** Applies a progress report about one step. */
+export function markStep(run: FlowRun, step: string, status: NodeStatus, note?: string, at = Date.now()): FlowRun {
+  // A step reported while nothing runs starts a fresh run (the every-prompt mode).
+  const base = run.isActive ? run : { ...emptyRun(), task: run.task, isActive: true }
+  const isStart = status === 'running' && base.statuses[step] !== 'running'
+  const withNote = note === undefined ? base : addTrace(base, step, { at, kind: 'note', who: '', text: `${status}: ${note}` })
+  return {
+    ...withNote,
+    started: isStart ? { ...base.started, [step]: at } : base.started,
+    ended: status === 'running' ? base.ended : { ...base.ended, [step]: at },
+    current: status === 'running' ? step : base.current === step ? null : base.current,
+    statuses: { ...base.statuses, [step]: status },
+    runs: isStart ? { ...base.runs, [step]: (base.runs[step] ?? 0) + 1 } : base.runs,
+    note: note ?? base.note,
+  }
+}
+
+/** Adds tokens an agent of the step used. */
+export function addTokens(run: FlowRun, step: string, tokens: number): FlowRun {
+  return { ...run, tokens: { ...run.tokens, [step]: (run.tokens[step] ?? 0) + Math.max(0, Math.round(tokens)) } }
+}
+
+const TRACE_MAX = 40
+const TRACE_TEXT = 6000
+
+const MESSAGES_MAX = 200
+const MESSAGE_TEXT = 4000
+
+/** Adds a message between agents to the run, keeping the newest ones and each one short. */
+export function addMessage(run: FlowRun, m: FlowMessage): FlowRun {
+  const kept = { ...m, text: m.text.length > MESSAGE_TEXT ? `${m.text.slice(0, MESSAGE_TEXT)}…` : m.text }
+  return { ...run, messages: [...(run.messages ?? []), kept].slice(-MESSAGES_MAX) }
+}
+
+/** The TELL and ASK lines an agent ended its answer with, for the agents they name. */
+export function talkLines(answer: string): { kind: 'tell' | 'ask'; to: string; text: string }[] {
+  const out: { kind: 'tell' | 'ask'; to: string; text: string }[] = []
+  for (const m of answer.matchAll(/^[ \t>*-]*(TELL|ASK|ADVISE)\s+([^:\n]{1,60}):\s*(.+)$/gm)) {
+    out.push({ kind: m[1] === 'TELL' ? 'tell' : 'ask', to: (m[2] ?? '').trim(), text: (m[3] ?? '').trim() })
+  }
+  return out
+}
+
+/** Adds one line to a step's trace, keeping the newest few and each one short. */
+export function addTrace(run: FlowRun, step: string, entry: TraceEntry): FlowRun {
+  const kept = { ...entry, text: entry.text.length > TRACE_TEXT ? `${entry.text.slice(0, TRACE_TEXT)}…` : entry.text }
+  const list = [...(run.trace[step] ?? []), kept].slice(-TRACE_MAX)
+  return { ...run, trace: { ...run.trace, [step]: list } }
+}
+
+// ---------------------------------------------------------------- the team roster
+
+const ROSTER_JOB = 140
+
+/** A job in one line: the first line of what it was given, cut short. */
+function jobLine(...texts: string[]): string {
+  const text = texts.map(t => t.trim()).find(t => t !== '') ?? ''
+  const line = (text.split('\n').find(l => l.trim() !== '') ?? '').trim()
+  return line.length > ROSTER_JOB ? `${line.slice(0, ROSTER_JOB - 1)}…` : line || 'nothing written yet'
+}
+
+/**
+ * Everyone in the workflow with their job, handed to each of its agents when it starts,
+ * so they know who does what and which advisor to ask. `self` is the agent's own name
+ * (`stepOfAgentType` of its type): its line is marked "(you)".
+ */
+export function rosterText(flow: Flow, self = ''): string {
+  const number = stepNumbers(flow)
+  const you = (name: string) => (name === self ? ' (you)' : '')
+  const steps: string[] = []
+  const advisors: string[] = []
+  const reports: string[] = []
+  for (const n of ordered(flow)) {
+    if (!n.enabled) continue
+    const no = number.get(n.id)
+    const head = `#${no ?? '?'} "${n.title}"`
+    if (n.kind === 'subagent') steps.push(`- ${head}, a subagent${you(n.id)}: ${jobLine(n.task, n.prompt)}`)
+    else if (n.kind === 'main') steps.push(`- ${head}, done by the main agent: ${jobLine(n.task)}`)
+    else if (n.kind === 'shell') steps.push(`- ${head}, a command: ${n.command.trim() || 'none set'}`)
+    else if (n.kind === 'discussion') {
+      steps.push(`- ${head}, a discussion: ${jobLine(n.task)}`)
+      n.participants.forEach((p, i) => steps.push(`  - ${p.name}${you(`${n.id}-p${i + 1}`)}: ${jobLine(p.role)}`))
+    } else if (n.kind === 'squad') {
+      const q = flow.squads.find(x => x.id === n.squad)
+      steps.push(`- ${head}, the squad "${q?.name ?? n.squad}": ${jobLine(n.task)}`)
+      if (q !== undefined) {
+        for (const i of teamOf(q, n)) {
+          const a = q.agents[i]
+          if (a !== undefined) steps.push(`  - ${a.name}${i === q.leader ? ' (lead)' : ''}${you(`sq-${q.id}-${i + 1}`)}: ${jobLine(a.role)}`)
+        }
+      }
+    }
+  }
+  for (const n of flow.nodes) {
+    if (n.kind !== 'advisor' || !n.enabled || n.participants.length === 0) continue
+    const asks = flow.edges
+      .filter(e => e.kind === 'advise' && e.from === n.id)
+      .map(e => {
+        const to = flow.nodes.find(x => x.id === e.to)
+        return to === undefined || !to.enabled ? '' : `#${number.get(to.id) ?? '?'} "${to.title}"${e.when.trim() ? ` (when ${e.when.trim()})` : ''}`
+      })
+      .filter(Boolean)
+    advisors.push(`- "${n.title}"${n.task.trim() ? `: ${jobLine(n.task)}` : ''}. Asked by ${asks.length ? asks.join(', ') : 'no step yet'}.`)
+    n.participants.forEach((p, i) => advisors.push(`  - ${p.name}${you(`${n.id}-p${i + 1}`)}: ${jobLine(p.role)}`))
+  }
+  for (const n of flow.nodes) {
+    if (n.kind !== 'report' || !n.enabled || n.participants.length === 0) continue
+    const froms = flow.edges
+      .filter(e => e.kind === 'report' && e.from === n.id)
+      .map(e => {
+        const to = flow.nodes.find(x => x.id === e.to)
+        return to === undefined || !to.enabled ? '' : `#${number.get(to.id) ?? '?'} "${to.title}"`
+      })
+      .filter(Boolean)
+    reports.push(`- "${n.title}"${n.task.trim() ? `: ${jobLine(n.task)}` : ''}. Receives step reports from ${froms.length ? froms.join(', ') : 'no step yet'}.`)
+    n.participants.forEach((p, i) => reports.push(`  - ${p.name}${you(`${n.id}-p${i + 1}`)}: ${jobLine(p.role)}`))
+  }
+  if (steps.length === 0 && advisors.length === 0 && reports.length === 0) return ''
+  return [
+    '<workflow-team>',
+    "Everyone in this workflow and their job, so you know who does what. It is not your task: your task follows.",
+    ...(steps.length ? ['Steps, in order:', ...steps] : []),
+    ...(advisors.length
+      ? [
+          'Advisors: each advisor answers questions related to their job/role and knows what the other agents are doing. If your step may ask an advisor, name ONLY the specific advisor whose job matches your question with "ADVISE <advisor name>: <question>" and stop; only that named advisor is woken up and the main agent brings their answer.',
+          ...advisors,
+        ]
+      : []),
+    ...(reports.length
+      ? [
+          'Reports: when a connected step finishes, what its agents did in that step is reported to the report card\'s agents below (each knows the team\'s jobs).',
+          ...reports,
+        ]
+      : []),
+    '</workflow-team>',
+    '',
+    '',
+  ].join('\n')
+}

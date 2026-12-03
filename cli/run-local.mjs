@@ -1,0 +1,349 @@
+#!/usr/bin/env node
+// Runs a prompt on a chosen local coding agent CLI (Claude, Antigravity, Codex,
+// OpenCode, dsh, Cursor, or ZCode) in headless one-shot mode, or detects which
+// local agents are installed on this machine (`--detect`).
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { execFileSync, spawn } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
+
+const IS_WIN = process.platform === 'win32'
+const HOME = homedir()
+
+function which(name) {
+  try {
+    const cmd = IS_WIN ? 'where.exe' : 'which'
+    const out = execFileSync(cmd, [name], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+    const first = out.trim().split(/\r?\n/)[0]?.trim()
+    return first && existsSync(first) ? first : ''
+  } catch {
+    return ''
+  }
+}
+
+function findCodexWindowsApp() {
+  if (!IS_WIN) return ''
+  const root = 'C:\\Program Files\\WindowsApps'
+  try {
+    const dirs = readdirSync(root)
+      .filter(d => d.startsWith('OpenAI.Codex_') && !d.includes('PrimaryRuntime'))
+      .sort()
+      .reverse()
+    for (const d of dirs) {
+      const exe = join(root, d, 'app', 'resources', 'codex.exe')
+      if (existsSync(exe)) return exe
+    }
+  } catch {}
+  // Fallback via PowerShell Appx query when WindowsApps listing is restricted
+  try {
+    const loc = execFileSync(
+      'pwsh',
+      ['-NoProfile', '-Command', "(Get-AppxPackage OpenAI.Codex | Sort-Object Version -Descending | Select-Object -First 1).InstallLocation"],
+      { encoding: 'utf8', timeout: 4000, stdio: ['ignore', 'pipe', 'ignore'] },
+    ).trim()
+    if (loc) {
+      const exe = join(loc, 'app', 'resources', 'codex.exe')
+      if (existsSync(exe)) return exe
+    }
+  } catch {}
+  return ''
+}
+
+function findZcodeBundle() {
+  const base = join(HOME, 'AppData', 'Local', 'Programs', 'ZCode', 'resources', 'glm')
+  const script = join(base, 'zcode.cjs')
+  if (!existsSync(script)) return null
+  const bundledNode = join(base, 'node-runtime', IS_WIN ? 'node.exe' : 'node')
+  return { node: existsSync(bundledNode) ? bundledNode : process.execPath, script }
+}
+
+/** Resolves the executable/invocation for one local agent runner. */
+export function resolveRunner(id) {
+  const norm = String(id || 'claude').trim().toLowerCase()
+  const key = norm === 'agy' ? 'antigravity' : norm === 'open-code' || norm === 'open code' ? 'opencode' : norm
+
+  switch (key) {
+    case 'claude': {
+      const bin = which('claude') || (existsSync(join(HOME, '.local', 'bin', IS_WIN ? 'claude.exe' : 'claude')) ? join(HOME, '.local', 'bin', IS_WIN ? 'claude.exe' : 'claude') : '')
+      return { id: 'claude', label: 'Claude Code', installed: Boolean(bin), headless: Boolean(bin), path: bin }
+    }
+    case 'antigravity': {
+      const fallback = join(HOME, 'AppData', 'Local', 'agy', 'bin', 'agy.exe')
+      const bin = which('agy') || (IS_WIN && existsSync(fallback) ? fallback : '')
+      return { id: 'antigravity', label: 'Antigravity (agy)', installed: Boolean(bin), headless: Boolean(bin), path: bin }
+    }
+    case 'codex': {
+      const bin = which('codex') || findCodexWindowsApp()
+      return { id: 'codex', label: 'Codex', installed: Boolean(bin), headless: Boolean(bin), path: bin }
+    }
+    case 'opencode': {
+      const fallbacks = [
+        join(HOME, '.opencode', 'bin', IS_WIN ? 'opencode.exe' : 'opencode'),
+        join(HOME, '.local', 'bin', IS_WIN ? 'opencode.exe' : 'opencode'),
+      ]
+      const bin = which('opencode') || fallbacks.find(p => existsSync(p)) || ''
+      return { id: 'opencode', label: 'OpenCode', installed: Boolean(bin), headless: Boolean(bin), path: bin }
+    }
+    case 'dsh': {
+      const bin = which('dsh.cmd') || which('dsh') || ''
+      return { id: 'dsh', label: 'dsh (DeepSeek Harness)', installed: Boolean(bin), headless: Boolean(bin), path: bin }
+    }
+    case 'cursor': {
+      const agentBin = which('cursor-agent') || which('cursor-agent.cmd') || which('agent') || ''
+      const appBin = which('cursor') || (IS_WIN && existsSync(join(HOME, 'AppData', 'Local', 'Programs', 'cursor', 'resources', 'app', 'bin', 'cursor.cmd')) ? join(HOME, 'AppData', 'Local', 'Programs', 'cursor', 'resources', 'app', 'bin', 'cursor.cmd') : '')
+      return {
+        id: 'cursor',
+        label: 'Cursor',
+        installed: Boolean(agentBin || appBin),
+        headless: Boolean(agentBin),
+        path: agentBin || appBin,
+        note: agentBin ? '' : appBin ? 'Desktop IDE found (MCP/skills ready; install cursor-agent CLI for headless step execution)' : '',
+      }
+    }
+    case 'zcode': {
+      const bin = which('zcode')
+      if (bin) return { id: 'zcode', label: 'ZCode', installed: true, headless: true, path: bin }
+      const bundle = findZcodeBundle()
+      if (bundle) return { id: 'zcode', label: 'ZCode', installed: true, headless: true, path: bundle.script, node: bundle.node }
+      return { id: 'zcode', label: 'ZCode', installed: false, headless: false, path: '' }
+    }
+    default:
+      return { id: key, label: key, installed: false, headless: false, path: '' }
+  }
+}
+
+export function detectLocalAgents() {
+  return ['claude', 'antigravity', 'codex', 'opencode', 'dsh', 'cursor', 'zcode'].map(resolveRunner)
+}
+
+/** Builds { command, args, stdin, shell } for running a one-shot prompt on a local agent. */
+function buildInvocation(info, { prompt, model, effort, readOnly }) {
+  const m = model && !/^(inherit|default|)$/i.test(model) ? model : ''
+  const e = effort && /^(low|medium|high|xhigh|max)$/i.test(effort) ? effort.toLowerCase() : ''
+  // Map Claude shorthand aliases only for Claude; pass explicit model ids straight through for other runtimes.
+  const isClaudeAlias = /^(opus|sonnet|haiku|fable)$/i.test(m)
+  const extModel = isClaudeAlias ? '' : m
+
+  switch (info.id) {
+    case 'claude': {
+      const args = ['-p', prompt]
+      if (m) args.push('--model', m)
+      if (e) args.push('--effort', e)
+      if (readOnly) args.push('--permission-mode', 'plan')
+      return { command: info.path, args, stdin: '' }
+    }
+    case 'codex': {
+      const args = ['exec', '--sandbox', readOnly ? 'read-only' : 'workspace-write']
+      if (extModel) args.push('--model', extModel)
+      args.push('-')
+      return { command: info.path, args, stdin: prompt }
+    }
+    case 'antigravity': {
+      const args = ['-p', prompt]
+      if (extModel) args.push('--model', extModel)
+      if (e) args.push('--effort', e)
+      return { command: info.path, args, stdin: '' }
+    }
+    case 'opencode': {
+      const args = ['run']
+      if (extModel) args.push('--model', extModel)
+      args.push(prompt)
+      return { command: info.path, args, stdin: '' }
+    }
+    case 'dsh': {
+      const args = ['--profile', 'headless', prompt]
+      if (IS_WIN && /\.cmd$/i.test(info.path)) {
+        return { command: 'cmd.exe', args: ['/c', info.path, ...args], stdin: '' }
+      }
+      return { command: info.path, args, stdin: '' }
+    }
+    case 'cursor': {
+      if (!info.headless) {
+        throw new Error('Cursor desktop is installed (MCP/skills supported), but the headless `cursor-agent` CLI is not on PATH.')
+      }
+      const args = ['-p', prompt, '--output-format', 'text']
+      if (extModel) args.push('--model', extModel)
+      if (IS_WIN && /\.cmd$/i.test(info.path)) {
+        return { command: 'cmd.exe', args: ['/c', info.path, ...args], stdin: '' }
+      }
+      return { command: info.path, args, stdin: '' }
+    }
+    case 'zcode': {
+      const args = info.node ? [info.path, '-p', prompt] : ['-p', prompt]
+      return { command: info.node || info.path, args, stdin: '' }
+    }
+    default:
+      throw new Error(`Unsupported local agent runner "${info.id}".`)
+  }
+}
+
+const CLAUDE_MEMORY_MAX_LINES = 200
+const CLAUDE_MEMORY_MAX_CHARS = 20_000
+
+/** Loads Claude Code's project auto memory (MEMORY.md) for non-Claude runners so they share the same memory. */
+export function loadClaudeMemory(cwd = process.cwd()) {
+  const candidates = []
+  try {
+    const settingsPath = join(HOME, '.claude', 'settings.json')
+    if (existsSync(settingsPath)) {
+      const cfg = JSON.parse(readFileSync(settingsPath, 'utf8'))
+      if (typeof cfg?.autoMemoryDirectory === 'string' && cfg.autoMemoryDirectory.trim()) {
+        candidates.push(cfg.autoMemoryDirectory.trim().replace(/^~(?=$|[\\/])/, HOME))
+      }
+    }
+  } catch {}
+  let cur = resolve(cwd)
+  for (let i = 0; i < 6; i += 1) {
+    const slug = cur.replace(/[^a-zA-Z0-9-]/g, '-')
+    candidates.push(join(HOME, '.claude', 'projects', slug, 'memory'))
+    const parent = dirname(cur)
+    if (parent === cur) break
+    cur = parent
+  }
+  const seen = new Set()
+  for (const dir of candidates) {
+    if (!dir || seen.has(dir)) continue
+    seen.add(dir)
+    const indexPath = join(dir, 'MEMORY.md')
+    if (existsSync(indexPath)) {
+      try {
+        const text = readFileSync(indexPath, 'utf8').trim()
+        if (text) {
+          const lines = text.split(/\r?\n/).slice(0, CLAUDE_MEMORY_MAX_LINES).join('\n')
+          const capped = lines.length > CLAUDE_MEMORY_MAX_CHARS ? `${lines.slice(0, CLAUDE_MEMORY_MAX_CHARS)}…` : lines
+          const shownDir = dir.replace(/\\/g, '/')
+          return `<claude-memory path="${shownDir}">\nThe user's Claude Code auto memory for this project (MEMORY.md). Topic files linked from it live in "${shownDir}" — read them if relevant to your task.\n${capped}\n</claude-memory>\n\n`
+        }
+      } catch {}
+    }
+    if (existsSync(dir)) {
+      try {
+        const mdFiles = readdirSync(dir).filter(f => f.endsWith('.md')).sort()
+        if (mdFiles.length > 0) {
+          const shownDir = dir.replace(/\\/g, '/')
+          return `<claude-memory path="${shownDir}">\nThe user's Claude Code auto memory folder is "${shownDir}". Available memory files: ${mdFiles.join(', ')}. Read any that are relevant to your task.\n</claude-memory>\n\n`
+        }
+      } catch {}
+    }
+  }
+  return ''
+}
+
+/** Runs a one-shot prompt on a local coding agent and returns { ok, code, stdout, stderr }. */
+export function runLocalAgent({ runner = 'claude', prompt = '', system = '', model = '', effort = '', readOnly = false, claudeMemory = true, cwd = process.cwd(), timeoutMs = 300_000 }) {
+  const info = resolveRunner(runner)
+  if (!info.installed) {
+    return Promise.resolve({
+      ok: false,
+      code: 127,
+      stdout: '',
+      stderr: `Local agent "${info.label}" is not installed or not found on PATH.`,
+    })
+  }
+  const claudeMem = claudeMemory && info.id !== 'claude' ? loadClaudeMemory(cwd) : ''
+  const body = `${claudeMem}${readOnly ? 'IMPORTANT: Do not edit or write any files (read-only mode).\n\n' : ''}${prompt.trim()}`
+  const fullPrompt = system.trim() ? `${system.trim()}\n\n${body}` : body
+  let inv
+  try {
+    inv = buildInvocation(info, { prompt: fullPrompt, model, effort, readOnly })
+  } catch (err) {
+    return Promise.resolve({ ok: false, code: 1, stdout: '', stderr: err instanceof Error ? err.message : String(err) })
+  }
+
+  return new Promise(resolve => {
+    const child = spawn(inv.command, inv.args, {
+      cwd,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    })
+    let stdout = ''
+    let stderr = ''
+    let done = false
+    const timer = setTimeout(() => {
+      if (done) return
+      done = true
+      try { child.kill() } catch {}
+      resolve({ ok: false, code: 124, stdout, stderr: (stderr ? stderr + '\n' : '') + `Timed out after ${Math.round(timeoutMs / 1000)}s` })
+    }, timeoutMs)
+
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', d => { stdout += d })
+    child.stderr.on('data', d => { stderr += d })
+    child.on('error', err => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      resolve({ ok: false, code: 1, stdout, stderr: err.message })
+    })
+    child.on('close', code => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      resolve({ ok: code === 0, code: code ?? 1, stdout: stdout.trim(), stderr: stderr.trim() })
+    })
+    if (inv.stdin) child.stdin.write(inv.stdin)
+    child.stdin.end()
+  })
+}
+
+// ----------------------------------------------------------------------- CLI
+function parseArgs(argv) {
+  const opt = {}
+  const pos = []
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i]
+    if (a.startsWith('--')) {
+      const [k, inline] = a.slice(2).split(/=(.*)/s)
+      const next = argv[i + 1]
+      if (inline !== undefined) opt[k] = inline
+      else if (next !== undefined && !next.startsWith('--')) { opt[k] = next; i += 1 }
+      else opt[k] = true
+    } else pos.push(a)
+  }
+  return { pos, opt }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { pos, opt } = parseArgs(process.argv.slice(2))
+  if (opt.detect) {
+    const list = detectLocalAgents()
+    if (opt.json) console.log(JSON.stringify(list, null, 2))
+    else {
+      for (const a of list) {
+        const st = a.headless ? 'ready' : a.installed ? 'mcp/skills only' : 'not found'
+        console.log(`${a.id.padEnd(12)} ${st.padEnd(16)} ${a.path || '-'}${a.note ? ` (${a.note})` : ''}`)
+      }
+    }
+    process.exit(0)
+  }
+  if (opt.help || (!opt.runner && !pos.length)) {
+    console.log(`Usage:
+  node run-local.mjs --detect [--json]
+  node run-local.mjs --runner <claude|antigravity|codex|opencode|dsh|cursor|zcode> --prompt "<text>" [--system "<text>"] [--model <m>] [--read-only] [--cwd <dir>] [--timeout <sec>]`)
+    process.exit(0)
+  }
+  const runner = typeof opt.runner === 'string' ? opt.runner : pos[0]
+  let prompt = typeof opt.prompt === 'string' ? opt.prompt : pos.slice(opt.runner ? 0 : 1).join(' ')
+  if (typeof opt['prompt-file'] === 'string') prompt = readFileSync(opt['prompt-file'], 'utf8')
+  const system = typeof opt['system-file'] === 'string' ? readFileSync(opt['system-file'], 'utf8') : typeof opt.system === 'string' ? opt.system : ''
+  if (!prompt.trim()) {
+    process.stderr.write('run-local: --prompt is required\n')
+    process.exit(1)
+  }
+  const res = await runLocalAgent({
+    runner,
+    prompt,
+    system,
+    model: typeof opt.model === 'string' ? opt.model : '',
+    effort: typeof opt.effort === 'string' ? opt.effort : '',
+    readOnly: Boolean(opt['read-only']),
+    claudeMemory: !opt['no-claude-memory'],
+    cwd: typeof opt.cwd === 'string' ? opt.cwd : process.cwd(),
+    timeoutMs: opt.timeout ? Number(opt.timeout) * 1000 : 300_000,
+  })
+  if (res.stdout) process.stdout.write(res.stdout + '\n')
+  if (res.stderr) process.stderr.write(res.stderr + '\n')
+  process.exit(res.ok ? 0 : res.code || 1)
+}

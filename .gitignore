@@ -1,0 +1,19 @@
+# Runtime & local state
+server/live.json
+.env
+.env.*
+*.bak
+*.bak-*
+*.old
+*.old.*
+
+# Build artifacts & dependencies
+node_modules/
+app/target/
+.claude-plugin/types/*
+!.claude-plugin/types/.gitignore
+!.claude-plugin/types/tsconfig.json
+
+# OS / editor noise
+.DS_Store
+Thumbs.db

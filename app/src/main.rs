@@ -1,0 +1,348 @@
+// Agent Flow: the agent-flow node editor in a window of its own (WebView2), in
+// place of a browser window held over Claude's.
+//
+// The editor's server is started by whichever Claude session with the agent-flow
+// mod came first; it writes its address to `server/live.json` in the plugin
+// folder. This app watches that file and shows the editor at that address, and a
+// short waiting page while no session runs it.
+//
+//   agent-flow.exe [--url <editor address>]
+#![windows_subsystem = "windows"]
+
+use std::fs;
+use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::thread;
+use std::time::Duration;
+
+use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::platform::windows::WindowBuilderExtWindows;
+use tao::window::{Icon, ResizeDirection, WindowBuilder};
+use wry::{WebContext, WebViewBuilder};
+
+const CLASS: &str = "AgentFlowApp";
+const TITLE: &str = "Agent Flow";
+const BG: (u8, u8, u8) = (25, 25, 25);
+
+enum UserEvent {
+    /// A message from the page: window controls and the drag.
+    Ipc(String),
+    /// The editor's address changed (a session started its server, or another took over).
+    Load(String),
+}
+
+fn main() {
+    if focus_running() {
+        return;
+    }
+    let args: Vec<String> = std::env::args().collect();
+    let given = args.iter().position(|a| a == "--url").and_then(|i| args.get(i + 1)).cloned();
+    let data = data_dir();
+    let _ = fs::create_dir_all(&data);
+    let saved = load_window(&data);
+
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let mut builder = WindowBuilder::new()
+        .with_title(TITLE)
+        .with_window_classname(CLASS)
+        .with_decorations(false)
+        .with_undecorated_shadow(true)
+        .with_resizable(true)
+        .with_min_inner_size(LogicalSize::new(360.0, 420.0))
+        .with_inner_size(LogicalSize::new(560.0, 860.0))
+        .with_window_icon(Some(icon()))
+        .with_taskbar_icon(Some(icon()));
+    if let Some((x, y, w, h)) = saved {
+        builder = builder.with_position(PhysicalPosition::new(x, y)).with_inner_size(PhysicalSize::new(w, h));
+    }
+    let window = builder.build(&event_loop).expect("window");
+    #[cfg(windows)]
+    win11_frame(&window);
+    keep_on_screen(&window);
+
+    let mut context = WebContext::new(Some(data.join("webview")));
+    let proxy = event_loop.create_proxy();
+    let start = given.clone().or_else(live_url);
+    let mut current = start.clone().unwrap_or_default();
+    let ipc_proxy = proxy.clone();
+    let mut web = WebViewBuilder::new_with_web_context(&mut context)
+        .with_background_color((BG.0, BG.1, BG.2, 255))
+        .with_initialization_script(INIT_SCRIPT)
+        .with_ipc_handler(move |req| {
+            let _ = ipc_proxy.send_event(UserEvent::Ipc(req.body().clone()));
+        });
+    web = match &start {
+        Some(url) if reachable(url) => web.with_url(url),
+        _ => web.with_html(WAITING),
+    };
+    let webview = web.build(&window).expect("webview");
+
+    // Follows the address the server writes, unless one was given on the command line.
+    if given.is_none() {
+        let watch = proxy.clone();
+        let mut last = current.clone();
+        let mut shown = start.as_deref().map(reachable).unwrap_or(false);
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_millis(1500));
+            let Some(url) = live_url() else { continue };
+            let up = reachable(&url);
+            if up && (url != last || !shown) {
+                last = url.clone();
+                shown = true;
+                if watch.send_event(UserEvent::Load(url)).is_err() {
+                    return;
+                }
+            } else if !up {
+                shown = false;
+            }
+        });
+    }
+
+    event_loop.run(move |event, _, flow| {
+        *flow = ControlFlow::Wait;
+        match event {
+            Event::UserEvent(UserEvent::Load(url)) => {
+                if url != current || !reachable(&current) {
+                    current = url.clone();
+                }
+                let _ = webview.load_url(&url);
+            }
+            Event::UserEvent(UserEvent::Ipc(message)) => match message.as_str() {
+                "drag" => {
+                    let _ = window.drag_window();
+                }
+                "min" => window.set_minimized(true),
+                "max" => window.set_maximized(!window.is_maximized()),
+                "close" => {
+                    save_window(&data, &window);
+                    *flow = ControlFlow::Exit;
+                }
+                "top:on" => window.set_always_on_top(true),
+                "top:off" => window.set_always_on_top(false),
+                other => {
+                    if let Some(dir) = other.strip_prefix("resize:").and_then(direction) {
+                        let _ = window.drag_resize_window(dir);
+                    }
+                }
+            },
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                save_window(&data, &window);
+                *flow = ControlFlow::Exit;
+            }
+            _ => {}
+        }
+    });
+}
+
+/// Another Agent Flow is open: bring it forward instead of opening a second.
+#[cfg(windows)]
+fn focus_running() -> bool {
+    use windows::core::HSTRING;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE};
+    unsafe {
+        match FindWindowW(&HSTRING::from(CLASS), None) {
+            Ok(h) if !h.is_invalid() => {
+                let _ = ShowWindow(h, SW_RESTORE);
+                let _ = SetForegroundWindow(h);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn focus_running() -> bool {
+    false
+}
+
+fn direction(name: &str) -> Option<ResizeDirection> {
+    Some(match name {
+        "n" => ResizeDirection::North,
+        "s" => ResizeDirection::South,
+        "e" => ResizeDirection::East,
+        "w" => ResizeDirection::West,
+        "ne" => ResizeDirection::NorthEast,
+        "nw" => ResizeDirection::NorthWest,
+        "se" => ResizeDirection::SouthEast,
+        "sw" => ResizeDirection::SouthWest,
+        _ => return None,
+    })
+}
+
+/// `%LOCALAPPDATA%\agent-flow`: the window's place and WebView2's own folder.
+fn data_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("agent-flow")
+}
+
+/// The plugin folder's `server/live.json`: the exe lives in `<plugin>/app/bin/`.
+fn live_file() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.parent()?.parent()?.parent()?.join("server").join("live.json"))
+}
+
+fn live_url() -> Option<String> {
+    let text = fs::read_to_string(live_file()?).ok()?;
+    let live: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let port = live.get("port")?.as_u64()?;
+    let token = live.get("token")?.as_str()?;
+    if token.len() < 16 || !token.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some(format!("http://127.0.0.1:{port}/?t={token}"))
+}
+
+/// Whether the editor's server takes connections at that address now.
+fn reachable(url: &str) -> bool {
+    let port = url
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|rest| rest.split('/').next())
+        .and_then(|p| p.parse::<u16>().ok());
+    match port {
+        Some(port) => TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(300)).is_ok(),
+        None => false,
+    }
+}
+
+/// A place saved on a screen since unplugged, or dragged half off one: brought back
+/// whole onto the screen it is mostly on.
+/// Windows 11's rounded corners and a dark hairline border, as Agent HUD's window has.
+#[cfg(windows)]
+fn win11_frame(window: &tao::window::Window) {
+    use tao::platform::windows::WindowExtWindows;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
+    let hwnd = HWND(window.hwnd() as *mut core::ffi::c_void);
+    let corner = DWMWCP_ROUND.0 as u32;
+    let border: u32 = 0x002d_2d2d; // 0x00BBGGRR
+    unsafe {
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&corner as *const u32).cast(), 4);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, (&border as *const u32).cast(), 4);
+    }
+}
+
+fn keep_on_screen(window: &tao::window::Window) {
+    let Some(monitor) = window.current_monitor().or_else(|| window.primary_monitor()) else { return };
+    let (Ok(pos), size) = (window.outer_position(), window.outer_size()) else { return };
+    let (mp, ms) = (monitor.position(), monitor.size());
+    let w = size.width.min(ms.width) as i32;
+    let h = size.height.min(ms.height.saturating_sub(48)) as i32;
+    let x = pos.x.clamp(mp.x, mp.x + ms.width as i32 - w);
+    let y = pos.y.clamp(mp.y, mp.y + ms.height as i32 - 48 - h);
+    if w != size.width as i32 || h != size.height as i32 {
+        window.set_inner_size(PhysicalSize::new(w as u32, h as u32));
+    }
+    if x != pos.x || y != pos.y {
+        window.set_outer_position(PhysicalPosition::new(x, y));
+    }
+}
+
+fn load_window(data: &PathBuf) -> Option<(i32, i32, u32, u32)> {
+    let text = fs::read_to_string(data.join("window.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let (x, y, w, h) = (v["x"].as_i64()?, v["y"].as_i64()?, v["w"].as_u64()?, v["h"].as_u64()?);
+    if w < 200 || h < 200 || w > 10000 || h > 10000 {
+        return None;
+    }
+    Some((x as i32, y as i32, w as u32, h as u32))
+}
+
+fn save_window(data: &PathBuf, window: &tao::window::Window) {
+    if window.is_minimized() || window.is_maximized() {
+        return;
+    }
+    let (Ok(pos), size) = (window.outer_position(), window.inner_size()) else { return };
+    let json = serde_json::json!({ "x": pos.x, "y": pos.y, "w": size.width, "h": size.height });
+    let _ = fs::write(data.join("window.json"), json.to_string());
+}
+
+/// The app's icon, drawn here: three linked nodes on a dark disc.
+fn icon() -> Icon {
+    const N: usize = 64;
+    let mut px = vec![0u8; N * N * 4];
+    let nodes = [(20.0f32, 21.0f32), (44.0, 21.0), (32.0, 44.0)];
+    let seg = |x: f32, y: f32, a: (f32, f32), b: (f32, f32)| {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let t = (((x - a.0) * dx + (y - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+        ((x - a.0 - t * dx).powi(2) + (y - a.1 - t * dy).powi(2)).sqrt()
+    };
+    for j in 0..N {
+        for i in 0..N {
+            let (x, y) = (i as f32 + 0.5, j as f32 + 0.5);
+            let disc = 31.5 - ((x - 32.0).powi(2) + (y - 32.0).powi(2)).sqrt();
+            if disc <= 0.0 {
+                continue;
+            }
+            let mut ink: f32 = 0.0;
+            for (k, a) in nodes.iter().enumerate() {
+                let b = nodes[(k + 1) % 3];
+                ink = ink.max((2.2 - seg(x, y, *a, b)).clamp(0.0, 1.0));
+                let ring = (((x - a.0).powi(2) + (y - a.1).powi(2)).sqrt() - 6.0).abs();
+                ink = ink.max((2.4 - ring).clamp(0.0, 1.0));
+            }
+            // The nodes' insides stay dark: only their rings are drawn.
+            for a in nodes {
+                if ((x - a.0).powi(2) + (y - a.1).powi(2)).sqrt() < 4.6 {
+                    ink = 0.0;
+                }
+            }
+            let mix = |bg: u8, fg: u8| (bg as f32 + (fg as f32 - bg as f32) * ink) as u8;
+            let o = (j * N + i) * 4;
+            px[o] = mix(28, 236);
+            px[o + 1] = mix(28, 236);
+            px[o + 2] = mix(30, 232);
+            px[o + 3] = (disc.min(1.0) * 255.0) as u8;
+        }
+    }
+    Icon::from_rgba(px, N as u32, N as u32).expect("icon")
+}
+
+/// Runs in every page: marks the app, and resizes from the window's edges, which
+/// the page covers.
+const INIT_SCRIPT: &str = r#"
+(() => {
+  window.__agentFlowApp = true
+  const mark = () => document.documentElement && document.documentElement.classList.add('app')
+  mark(); document.addEventListener('DOMContentLoaded', mark)
+  const EDGE = 6
+  const dirAt = (x, y) => {
+    const w = innerWidth, h = innerHeight
+    const n = y < EDGE, s = y > h - EDGE, west = x < EDGE, e = x > w - EDGE
+    return (n ? 'n' : s ? 's' : '') + (west ? 'w' : e ? 'e' : '')
+  }
+  const CURSOR = { n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize', ne: 'nesw-resize', sw: 'nesw-resize', nw: 'nwse-resize', se: 'nwse-resize' }
+  let set = false
+  addEventListener('mousemove', ev => {
+    const d = dirAt(ev.clientX, ev.clientY)
+    if (d) { document.documentElement.style.cursor = CURSOR[d]; set = true }
+    else if (set) { document.documentElement.style.cursor = ''; set = false }
+  }, true)
+  addEventListener('mousedown', ev => {
+    if (ev.button !== 0) return
+    const d = dirAt(ev.clientX, ev.clientY)
+    if (d) { ev.preventDefault(); ev.stopPropagation(); window.ipc.postMessage('resize:' + d) }
+  }, true)
+})()
+"#;
+
+/// Shown while no local agent-flow server is running.
+const WAITING: &str = r#"<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;height:100%;background:#191919;color:#a3a19b;font:13.5px/1.5 "Anthropic Sans","Segoe UI Variable Text","Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+#bar{height:44px;display:flex;align-items:center;justify-content:flex-end;padding:0;background:#191919}
+#bar button{width:44px;height:44px;border:0;border-radius:0;background:transparent;color:#a3a19b;font-size:14px;cursor:pointer}
+#bar button:hover{background:#2a2a2a;color:#eae9e6}
+#bar button:last-child:hover{background:#c42b1c;color:#fff}
+main{height:calc(100% - 44px);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center;padding:0 28px}
+b{color:#eae9e6;font:400 20px/1.3 "Copernicus","Tiempos Text",Georgia,Cambria,serif}
+div.hint{max-width:400px;color:#8a8883}
+code{font:12.5px/1.4 "Cascadia Code",Consolas,monospace;color:#eae9e6;background:#2a2a2a;border:1px solid #363636;border-radius:5px;padding:1px 6px}
+</style></head><body>
+<div id="bar"><button onclick="ipc.postMessage('min')" title="Minimize">&#8211;</button><button onclick="ipc.postMessage('close')" title="Close">&#10005;</button></div>
+<main><b>No active session</b><div class="hint">Run <code>/agent-flow</code> in a coding agent or start the local server with <code>node cli/af.mjs open</code>. Connects automatically.</div></main>
+<script>document.getElementById('bar').addEventListener('mousedown', e => { if (e.target.id === 'bar') ipc.postMessage('drag') })</script>
+</body></html>"#;

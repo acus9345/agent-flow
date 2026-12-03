@@ -1,0 +1,370 @@
+#!/usr/bin/env node
+// Universal Agent Flow MCP Server (stdio JSON-RPC 2.0).
+// Works with Antigravity, Codex, OpenCode, dsh, Cursor, ZCode, and Claude Desktop.
+// Auto-connects to Claude Code's live server on 127.0.0.1:4747 if running, or
+// launches server/standalone.mjs automatically so Agent Flow works even without
+// Claude Code open.
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { createInterface } from 'node:readline'
+import { fileURLToPath } from 'node:url'
+import { spawn } from 'node:child_process'
+
+process.removeAllListeners('warning')
+const { normalizeFlow, ordered, preloadSkillsOn, runnerOf, stepNumbers, teamOf } = await import('../hooks/flow.ts')
+const { detectLocalAgents, runLocalAgent } = await import('../cli/run-local.mjs')
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const ROOT = dirname(HERE)
+const HOME = homedir()
+const RESOURCE_URI = 'ui://agent-flow/editor.html'
+const MIME_TYPE = 'text/html;profile=mcp-app'
+
+function findStorePath() {
+  const dir = join(process.env.CLAUDE_CONFIG_DIR || join(HOME, '.claude'), 'plugins', 'store')
+  if (existsSync(dir)) {
+    const found = []
+    for (const name of readdirSync(dir)) {
+      if (!name.startsWith('agent-flow') || !name.endsWith('.json')) continue
+      const p = join(dir, name)
+      try {
+        if (readFileSync(p, 'utf8').includes('"editor-token"')) found.push({ p, at: statSync(p).mtimeMs })
+      } catch {}
+    }
+    if (found.length) return found.sort((a, b) => b.at - a.at)[0].p
+  }
+  return join(HOME, '.agent-flow', 'store.json')
+}
+
+function readStore() {
+  const p = findStorePath()
+  if (!existsSync(p)) return {}
+  try { return JSON.parse(readFileSync(p, 'utf8')) } catch { return {} }
+}
+
+function getLiveConfig() {
+  const store = readStore()
+  let port = Number(store['editor-port']) || 4747
+  let token = typeof store['editor-token'] === 'string' ? store['editor-token'] : ''
+  const live = join(HERE, 'live.json')
+  if (existsSync(live)) {
+    try {
+      const j = JSON.parse(readFileSync(live, 'utf8'))
+      if (typeof j.port === 'number') port = j.port
+      if (!token && typeof j.token === 'string') token = j.token
+    } catch {}
+  }
+  return { port, token }
+}
+
+function defaultChatId(store) {
+  if (typeof store.viewing === 'string' && store.viewing) return store.viewing
+  const chats = store.chats && typeof store.chats === 'object' ? store.chats : {}
+  const sorted = Object.entries(chats).filter(([, at]) => typeof at === 'number' && at > 0).sort((a, b) => b[1] - a[1])
+  return sorted.length ? sorted[0][0] : 'local'
+}
+
+function flowOf(store, chat) {
+  const own = store[`flow:${chat}`]
+  const shared = store.flow && typeof store.flow === 'object' ? store.flow : {}
+  const base = own && typeof own === 'object' ? own : { nodes: [], edges: [] }
+  return normalizeFlow({ ...base, squads: shared.squads, memory: shared.memory, library: shared.library })
+}
+
+async function isAlive(port) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(700) })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
+async function ensureServer(openWindow = false) {
+  const { port } = getLiveConfig()
+  if (await isAlive(port)) {
+    if (openWindow) {
+      const child = spawn(process.execPath, [join(HERE, 'standalone.mjs'), '--open'], { detached: true, stdio: 'ignore', windowsHide: true })
+      child.unref()
+    }
+    return getLiveConfig()
+  }
+  const args = [join(HERE, 'standalone.mjs'), ...(openWindow ? ['--open'] : [])]
+  const child = spawn(process.execPath, args, { detached: true, stdio: 'ignore', windowsHide: true })
+  child.unref()
+  const until = Date.now() + 5000
+  while (Date.now() < until) {
+    const cfg = getLiveConfig()
+    if (cfg.token && (await isAlive(cfg.port))) return cfg
+    await new Promise(r => setTimeout(r, 150))
+  }
+  return getLiveConfig()
+}
+
+let revCounter = 1
+async function sendOp(op, chat) {
+  const cfg = await ensureServer(false)
+  if (!cfg.token) throw new Error('Agent Flow server has no access token yet.')
+  const res = await fetch(`http://127.0.0.1:${cfg.port}/api/op`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-flow-token': cfg.token },
+    body: JSON.stringify({ op: chat ? { ...op, chat } : op, rev: revCounter++, wait: true }),
+  })
+  if (!res.ok && res.status !== 204) throw new Error(`Agent Flow server answered HTTP ${res.status}`)
+  await new Promise(r => setTimeout(r, 120))
+  return readStore()
+}
+
+function summarizeFlow(flow, chat) {
+  const no = stepNumbers(flow)
+  const lines = [`Chat: ${chat}`, `Mode: ${flow.auto ? 'auto' : 'workflow'}`]
+  const steps = ordered(flow)
+  lines.push(steps.length ? 'Steps:' : 'No steps yet.')
+  for (const n of steps) {
+    const num = no.has(n.id) ? `#${no.get(n.id)}` : 'off'
+    const bits = []
+    if (n.kind === 'subagent') {
+      bits.push(`${n.runner && n.runner !== 'claude' ? `${n.runner}:` : ''}${n.model}${n.effort ? ` ${n.effort}` : ''}${n.readOnly ? ', read-only' : ', can edit'}${preloadSkillsOn(n) ? '' : ', skills: off'}`)
+    }
+    if (n.kind === 'squad') {
+      const q = flow.squads.find(x => x.id === n.squad)
+      bits.push(q ? `squad ${q.id}: ${teamOf(q, n).map(i => q.agents[i]?.name).join(', ')}` : 'no squad')
+    }
+    if (n.kind === 'discussion') bits.push(`${n.rounds} rounds: ${n.participants.map(p => p.name).join(', ')}`)
+    if (n.kind === 'shell') bits.push(`command: ${n.command || '(none)'}`)
+    lines.push(`  ${num} [${n.id}] ${n.kind} "${n.title}"${bits.length ? ` (${bits.join('; ')})` : ''}`)
+    if (n.task.trim()) lines.push(`    task: ${n.task.trim().slice(0, 200)}`)
+    if (n.prompt.trim()) lines.push(`    prompt: ${n.prompt.trim().slice(0, 160)} (${n.prompt.trim().length} chars)`)
+  }
+  const wires = flow.edges.filter(e => e.kind !== 'advise' && e.kind !== 'report')
+  if (wires.length) {
+    lines.push('Wires:')
+    for (const e of wires) lines.push(`  ${e.from} -> ${e.to}${e.kind === 'loop' ? ` (loop max ${e.max}, onLimit=${e.onLimit})` : ''}${e.when ? ` when "${e.when}"` : ''}`)
+  }
+  for (const kind of ['advisor', 'report']) {
+    const cards = flow.nodes.filter(n => n.kind === kind)
+    if (!cards.length) continue
+    lines.push(kind === 'advisor' ? 'Advisors:' : 'Reports:')
+    const ek = kind === 'advisor' ? 'advise' : 'report'
+    for (const c of cards) {
+      const targets = flow.edges.filter(e => e.kind === ek && e.from === c.id).map(e => `${e.to}${e.when ? ` (when "${e.when}")` : ''}`)
+      lines.push(`  [${c.id}] "${c.title}": ${c.participants.map(p => p.name).join(', ') || 'no agents'} -> ${targets.join(', ') || 'unwired'}`)
+    }
+  }
+  lines.push('Squads:')
+  for (const q of flow.squads) {
+    lines.push(`  [${q.id}] ${q.name}: ${q.agents.map((a, i) => `${i + 1}. ${a.name}${i === q.leader ? ' (lead)' : ''} (${a.runner && a.runner !== 'claude' ? `${a.runner}:` : ''}${a.model})`).join(', ')}`)
+  }
+  return lines.join('\n')
+}
+
+const TOOLS = [
+  {
+    name: 'flow_open',
+    description: 'Ensure the Agent Flow local server is running, optionally open the desktop Agent Flow window, and return the active workflow.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        openWindow: { type: 'boolean', description: 'Open the native Agent Flow window (default true).' },
+        chat: { type: 'string', description: 'Optional chat id; defaults to the active viewed chat.' },
+      },
+    },
+  },
+  {
+    name: 'flow_show',
+    description: 'Read the Agent Flow workflow (steps, prompts, models, local agent runners, wires, advisors, report cards, and squads).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        chat: { type: 'string', description: 'Optional chat id; defaults to the active viewed chat.' },
+        json: { type: 'boolean', description: 'Return raw JSON instead of formatted summary.' },
+      },
+    },
+  },
+  {
+    name: 'flow_edit',
+    description:
+      'Edit the Agent Flow workflow live: add/patch/remove steps (including editing subagent prompts, tasks, models, runners, preloadSkills, skills), link/unlink/edge wires, edit squad agents (role/prompt, model, runner, skills), arrange layout, or toggle auto mode.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        op: {
+          type: 'object',
+          description:
+            'Agent Flow operation object, e.g. { op: "patch", id: "review", set: { prompt: "...", runner: "codex" } }, { op: "add", kind: "subagent", x: 300, y: 0 }, { op: "squad-agent", action: "patch", squad: "core-team", index: 2, set: { role: "...", runner: "codex" } }, { op: "link", from: "a", to: "b", kind: "next" }, { op: "arrange" }, { op: "auto", on: true }.',
+        },
+        chat: { type: 'string', description: 'Optional chat id; defaults to the active viewed chat.' },
+      },
+      required: ['op'],
+    },
+  },
+  {
+    name: 'flow_step',
+    description: 'Report live progress of a workflow step (or the whole workflow when step is omitted) so the Agent Flow canvas lights up in real time.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        step: { type: 'string', description: 'Step id in brackets from flow_show; omit for whole-workflow completion.' },
+        status: { type: 'string', enum: ['running', 'done', 'failed', 'skipped'] },
+        note: { type: 'string', description: 'Short one-line status note.' },
+        chat: { type: 'string', description: 'Optional chat id; defaults to the active viewed chat.' },
+      },
+      required: ['status'],
+    },
+  },
+  {
+    name: 'flow_runners',
+    description: 'Detect which local coding agents (claude, antigravity, codex, opencode, dsh, cursor, zcode) are installed and ready on this machine.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'flow_run_agent',
+    description: 'Execute a one-shot prompt on a local coding agent (claude, antigravity, codex, opencode, dsh, cursor, zcode) and return its output.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        runner: { type: 'string', enum: ['claude', 'antigravity', 'codex', 'opencode', 'dsh', 'cursor', 'zcode'] },
+        prompt: { type: 'string', description: 'Task prompt to send to the local agent.' },
+        system: { type: 'string', description: 'Optional role / system instructions prepended to the prompt.' },
+        model: { type: 'string', description: 'Optional model override.' },
+        readOnly: { type: 'boolean', description: 'Run read-only / no file edits.' },
+        cwd: { type: 'string', description: 'Working directory (defaults to current directory).' },
+      },
+      required: ['runner', 'prompt'],
+    },
+  },
+]
+
+function sendRpc(msg) {
+  process.stdout.write(`${JSON.stringify(msg)}\n`)
+}
+function respond(id, result) {
+  sendRpc({ jsonrpc: '2.0', id, result })
+}
+function respondError(id, code, message) {
+  sendRpc({ jsonrpc: '2.0', id, error: { code, message } })
+}
+
+async function handleRequest(msg) {
+  const { id, method, params } = msg
+  if (method === 'initialize') {
+    const requested = params?.protocolVersion
+    const supported = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
+    return respond(id, {
+      protocolVersion: supported.includes(requested) ? requested : '2025-06-18',
+      capabilities: {
+        tools: { listChanged: false },
+        resources: { listChanged: false },
+      },
+      serverInfo: { name: 'agent-flow', version: '2.0.0' },
+    })
+  }
+  if (method === 'ping') return respond(id, {})
+  if (method === 'tools/list') return respond(id, { tools: TOOLS })
+  if (method === 'resources/list') {
+    return respond(id, {
+      resources: [
+        { uri: RESOURCE_URI, name: 'Agent Flow Node Editor', description: 'Interactive node editor for Agent Flow', mimeType: MIME_TYPE },
+      ],
+    })
+  }
+  if (method === 'resources/templates/list') return respond(id, { resourceTemplates: [] })
+  if (method === 'prompts/list') return respond(id, { prompts: [] })
+  if (method === 'resources/read') {
+    const uri = String(params?.uri ?? '')
+    if (uri === RESOURCE_URI || uri.startsWith('ui://agent-flow/editor.html')) {
+      const html = readFileSync(join(HERE, 'editor.html'), 'utf8')
+      return respond(id, { contents: [{ uri: RESOURCE_URI, mimeType: MIME_TYPE, text: html }] })
+    }
+    return respondError(id, -32602, `Unknown resource URI: ${uri}`)
+  }
+
+  if (method === 'tools/call') {
+    const name = params?.name
+    const args = params?.arguments ?? {}
+
+    if (name === 'flow_open') {
+      const cfg = await ensureServer(args.openWindow !== false)
+      const store = readStore()
+      const chat = typeof args.chat === 'string' && args.chat ? args.chat : defaultChatId(store)
+      const flow = flowOf(store, chat)
+      return respond(id, {
+        content: [{ type: 'text', text: `Agent Flow ready at http://127.0.0.1:${cfg.port}\n\n${summarizeFlow(flow, chat)}` }],
+      })
+    }
+
+    if (name === 'flow_show') {
+      const store = readStore()
+      const chat = typeof args.chat === 'string' && args.chat ? args.chat : defaultChatId(store)
+      const flow = flowOf(store, chat)
+      return respond(id, {
+        content: [{ type: 'text', text: args.json ? JSON.stringify(flow, null, 2) : summarizeFlow(flow, chat) }],
+      })
+    }
+
+    if (name === 'flow_edit') {
+      if (!args.op || typeof args.op !== 'object') return respondError(id, -32602, 'op object is required')
+      const before = readStore()
+      const chat = typeof args.chat === 'string' && args.chat ? args.chat : defaultChatId(before)
+      const after = await sendOp(args.op, chat)
+      const flow = flowOf(after, chat)
+      return respond(id, {
+        content: [{ type: 'text', text: `Applied ${args.op.op}.\n\n${summarizeFlow(flow, chat)}` }],
+      })
+    }
+
+    if (name === 'flow_step') {
+      const store = readStore()
+      const chat = typeof args.chat === 'string' && args.chat ? args.chat : defaultChatId(store)
+      const status = String(args.status || '')
+      const step = typeof args.step === 'string' ? args.step : ''
+      const note = typeof args.note === 'string' ? args.note : ''
+      await sendOp({ op: 'progress', from: chat, step, status, note, external: true }, chat)
+      return respond(id, {
+        content: [{ type: 'text', text: step ? `Reported step [${step}] ${status}${note ? `: ${note}` : ''}.` : `Reported workflow ${status}${note ? `: ${note}` : ''}.` }],
+      })
+    }
+
+    if (name === 'flow_runners') {
+      const list = detectLocalAgents()
+      return respond(id, {
+        content: [{ type: 'text', text: JSON.stringify(list, null, 2) }],
+      })
+    }
+
+    if (name === 'flow_run_agent') {
+      const r = runnerOf(args.runner) || (String(args.runner).toLowerCase() === 'claude' ? 'claude' : undefined)
+      if (!r) return respondError(id, -32602, `Unknown runner "${String(args.runner)}"`)
+      const res = await runLocalAgent({
+        runner: r,
+        prompt: String(args.prompt || ''),
+        system: typeof args.system === 'string' ? args.system : '',
+        model: typeof args.model === 'string' ? args.model : '',
+        readOnly: Boolean(args.readOnly),
+        cwd: typeof args.cwd === 'string' && args.cwd ? args.cwd : process.cwd(),
+      })
+      const out = [res.stdout, res.stderr ? `[stderr]\n${res.stderr}` : ''].filter(Boolean).join('\n\n') || `(exited with code ${res.code})`
+      return respond(id, {
+        isError: !res.ok,
+        content: [{ type: 'text', text: out }],
+      })
+    }
+
+    return respondError(id, -32601, `Unknown tool: ${String(name)}`)
+  }
+
+  if (id !== undefined) return respondError(id, -32601, `Method not found: ${String(method)}`)
+}
+
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
+rl.on('line', line => {
+  const trimmed = line.trim()
+  if (!trimmed) return
+  let msg
+  try { msg = JSON.parse(trimmed) } catch { return }
+  if (msg && typeof msg === 'object' && 'method' in msg) {
+    if (!('id' in msg)) return
+    handleRequest(msg).catch(err => respondError(msg.id, -32603, err instanceof Error ? err.message : String(err)))
+  }
+})

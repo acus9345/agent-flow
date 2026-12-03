@@ -1,0 +1,369 @@
+#!/usr/bin/env node
+// Standalone Agent Flow local server (127.0.0.1:4747).
+// Runs when Claude Code is not open so Antigravity, Codex, OpenCode, dsh,
+// Cursor, and ZCode can open, edit, and track live Agent Flow charts using
+// the exact same store and editor UI.
+import { createServer } from 'node:http'
+import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { spawn } from 'node:child_process'
+
+process.removeAllListeners('warning')
+const {
+  applyOp,
+  EFFORTS,
+  emptyRun,
+  LIMITS,
+  markRun,
+  markStep,
+  MODELS,
+  nodeTags,
+  normalizeFlow,
+  parseOp,
+  PAYLOADS,
+  RUNNERS,
+  SQUAD_TEMPLATES,
+  stepNumbers,
+  WHEN_PRESETS,
+  whoLabel,
+} = await import('../hooks/flow.ts')
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const ROOT = dirname(HERE)
+const HOME = homedir()
+const PORT = Number(process.env.AGENT_FLOW_PORT) || 4747
+const STATUSES = ['running', 'done', 'failed', 'skipped']
+
+function resolveStoreFile() {
+  const dir = join(process.env.CLAUDE_CONFIG_DIR || join(HOME, '.claude'), 'plugins', 'store')
+  if (existsSync(dir)) {
+    const found = []
+    for (const name of readdirSync(dir)) {
+      if (!name.startsWith('agent-flow') || !name.endsWith('.json')) continue
+      const p = join(dir, name)
+      try {
+        if (readFileSync(p, 'utf8').includes('"editor-token"')) found.push({ p, at: statSync(p).mtimeMs })
+      } catch {}
+    }
+    if (found.length) return found.sort((a, b) => b.at - a.at)[0].p
+  }
+  const fallbackDir = join(HOME, '.agent-flow')
+  mkdirSync(fallbackDir, { recursive: true })
+  return join(fallbackDir, 'store.json')
+}
+
+const STORE_FILE = resolveStoreFile()
+
+function readStore() {
+  try {
+    return JSON.parse(readFileSync(STORE_FILE, 'utf8'))
+  } catch {
+    return {}
+  }
+}
+
+function writeStore(store) {
+  mkdirSync(dirname(STORE_FILE), { recursive: true })
+  writeFileSync(STORE_FILE, JSON.stringify(store, null, 2), 'utf8')
+}
+
+function discoverSkills() {
+  const roots = [
+    [join(HOME, '.claude', 'skills'), 'userSettings'],
+    [join(HOME, '.agents', 'skills'), 'agents'],
+    [join(HOME, '.gemini', 'config', 'skills'), 'antigravity'],
+    [join(HOME, '.codex', 'skills'), 'codex'],
+    [join(HOME, '.cursor', 'skills'), 'cursor'],
+    [join(HOME, '.dsh', 'skills'), 'dsh'],
+    [join(HOME, '.zcode', 'skills'), 'zcode'],
+    [join(HOME, '.config', 'opencode', 'skills'), 'opencode'],
+  ]
+  const byName = new Map()
+  for (const [dir, source] of roots) {
+    if (!existsSync(dir)) continue
+    let entries = []
+    try { entries = readdirSync(dir, { withFileTypes: true }) } catch { continue }
+    for (const ent of entries) {
+      if (!ent.isDirectory() || ent.name.startsWith('.') || byName.has(ent.name)) continue
+      if (existsSync(join(dir, ent.name, 'SKILL.md'))) {
+        byName.set(ent.name, { name: ent.name, source })
+      }
+    }
+  }
+  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name))
+}
+
+let store = readStore()
+let token = typeof store['editor-token'] === 'string' && store['editor-token'].length >= 32
+  ? store['editor-token']
+  : randomBytes(24).toString('hex')
+if (store['editor-token'] !== token || store['editor-port'] !== PORT) {
+  store['editor-token'] = token
+  store['editor-port'] = PORT
+  writeStore(store)
+}
+
+function writeLiveJson(port, tok) {
+  try {
+    writeFileSync(join(HERE, 'live.json'), JSON.stringify({ port, token: tok, standalone: true }, null, 2), 'utf8')
+  } catch {}
+}
+
+function defaultChat() {
+  if (typeof store.viewing === 'string' && store.viewing) return store.viewing
+  const chats = store.chats && typeof store.chats === 'object' ? store.chats : {}
+  const sorted = Object.entries(chats).filter(([, at]) => typeof at === 'number' && at > 0).sort((a, b) => b[1] - a[1])
+  if (sorted.length) return sorted[0][0]
+  return 'local'
+}
+
+let viewing = defaultChat()
+let appliedRev = 0
+let skills = discoverSkills()
+let notice = ''
+const runs = new Map()
+const undoStack = []
+const redoStack = []
+const clients = new Set()
+
+function ownPart(f) {
+  const { squads: _s, memory: _m, tailorHandoff: _t, extraModels: _x, library: _l, ...own } = f
+  return own
+}
+function sharedPart(f) {
+  return {
+    squads: f.squads,
+    memory: f.memory,
+    ...(f.tailorHandoff === false ? { tailorHandoff: false } : {}),
+    ...(f.extraModels?.length ? { extraModels: f.extraModels } : {}),
+    library: f.library,
+  }
+}
+
+function loadFlow(chatId) {
+  store = readStore()
+  const own = store[`flow:${chatId}`]
+  const shared = store.flow && typeof store.flow === 'object' ? store.flow : {}
+  const base = own && typeof own === 'object' ? own : { nodes: [], edges: [] }
+  return normalizeFlow({ ...base, squads: shared.squads, memory: shared.memory, tailorHandoff: shared.tailorHandoff, extraModels: shared.extraModels, library: shared.library })
+}
+
+function saveFlow(chatId, nextFlow) {
+  store = readStore()
+  store[`flow:${chatId}`] = ownPart(nextFlow)
+  store.flow = { ...(store.flow && typeof store.flow === 'object' ? store.flow : {}), ...sharedPart(nextFlow) }
+  if (!store.chats || typeof store.chats !== 'object') store.chats = {}
+  if (!store.chats[chatId]) store.chats[chatId] = Date.now()
+  store.viewing = viewing
+  writeStore(store)
+}
+
+function fillOf(n) {
+  const map = { main: '#d97757', subagent: '#a99cf8', discussion: '#e2b04a', squad: '#8db374', shell: '#7aa7d8', advisor: '#8ab4f8', report: '#8db374' }
+  return map[n.kind] || '#5b6b7f'
+}
+
+function buildState() {
+  const flow = loadFlow(viewing)
+  const number = stepNumbers(flow)
+  const view = {}
+  for (const n of flow.nodes) {
+    view[n.id] = { number: number.get(n.id) ?? null, who: whoLabel(n, flow), tags: nodeTags(n).join(' · '), fill: fillOf(n) }
+  }
+  const chats = store.chats && typeof store.chats === 'object' ? store.chats : { [viewing]: Date.now() }
+  const sessions = Object.entries(chats).map(([id, claimed]) => ({
+    id,
+    label: id === 'local' ? 'Local Agents' : id,
+    cwd: process.cwd(),
+    claimed: typeof claimed === 'number' ? claimed : 0,
+  }))
+  return {
+    flow,
+    viewing,
+    host: viewing,
+    chats,
+    sessions,
+    removedChats: [],
+    convo: null,
+    run: runs.get(viewing) ?? emptyRun(),
+    designing: null,
+    notice,
+    history: { back: undoStack.length, forward: redoStack.length },
+    rev: appliedRev,
+    focus: { id: '', seq: 0 },
+    view,
+    models: MODELS,
+    runners: RUNNERS,
+    payloads: PAYLOADS,
+    squadTemplates: SQUAD_TEMPLATES.map(t => ({ id: t.id, label: t.label })),
+    files: [],
+    skills,
+    efforts: EFFORTS,
+    whens: WHEN_PRESETS,
+    limits: LIMITS,
+  }
+}
+
+function broadcast() {
+  const data = `data: ${JSON.stringify(buildState())}\n\n`
+  for (const res of [...clients]) {
+    try { res.write(data) } catch { clients.delete(res) }
+  }
+}
+
+function handleOp(raw, rev) {
+  appliedRev = Math.max(appliedRev, Number(rev) || 0)
+  if (!raw || typeof raw !== 'object') return
+  if (raw.op === 'progress') {
+    const from = typeof raw.from === 'string' && raw.from ? raw.from : viewing
+    const status = STATUSES.includes(raw.status) ? raw.status : ''
+    if (!status) return
+    const step = typeof raw.step === 'string' ? raw.step : ''
+    const note = typeof raw.note === 'string' && raw.note ? raw.note : undefined
+    const cur = runs.get(from) ?? emptyRun()
+    runs.set(from, step === '' ? markRun(cur, status, note) : markStep(cur, step, status, note))
+    broadcast()
+    return
+  }
+  if (raw.op === 'refresh-skills') {
+    skills = discoverSkills()
+    broadcast()
+    return
+  }
+  if (raw.op === 'view' && typeof raw.session === 'string' && raw.session) {
+    viewing = raw.session
+    store = readStore()
+    store.viewing = viewing
+    writeStore(store)
+    broadcast()
+    return
+  }
+  if (raw.op === 'delete-chat' && typeof raw.session === 'string' && raw.session) {
+    store = readStore()
+    if (store.chats && typeof store.chats === 'object') delete store.chats[raw.session]
+    delete store[`flow:${raw.session}`]
+    if (viewing === raw.session) viewing = defaultChat()
+    store.viewing = viewing
+    writeStore(store)
+    broadcast()
+    return
+  }
+  if (raw.op === 'undo' || raw.op === 'redo') {
+    const from = raw.op === 'undo' ? undoStack : redoStack
+    const to = raw.op === 'undo' ? redoStack : undoStack
+    const target = from.pop()
+    if (target) {
+      to.push(loadFlow(viewing))
+      saveFlow(viewing, target)
+    }
+    broadcast()
+    return
+  }
+  const op = parseOp(raw)
+  if (!op) return
+  const targetChat = typeof raw.chat === 'string' && raw.chat ? raw.chat : viewing
+  const before = loadFlow(targetChat)
+  if (targetChat === viewing) {
+    undoStack.push(before)
+    if (undoStack.length > 50) undoStack.shift()
+    redoStack.length = 0
+  }
+  const { flow: next } = applyOp(before, op)
+  saveFlow(targetChat, next)
+  broadcast()
+}
+
+function launchWindow(url) {
+  const exe = join(ROOT, 'app', 'bin', 'agent-flow.exe')
+  if (process.platform === 'win32' && existsSync(exe)) {
+    const child = spawn(exe, [url], { detached: true, stdio: 'ignore' })
+    child.unref()
+    return
+  }
+  const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd.exe' : 'xdg-open'
+  const args = process.platform === 'win32' ? ['/c', 'start', '', url] : [url]
+  const child = spawn(cmd, args, { detached: true, stdio: 'ignore' })
+  child.unref()
+}
+
+async function isAlive(port) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(700) })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
+const wantsOpen = process.argv.includes('--open')
+
+if (await isAlive(PORT)) {
+  if (wantsOpen) launchWindow(`http://127.0.0.1:${PORT}/?t=${encodeURIComponent(token)}`)
+  process.exit(0)
+}
+
+const server = createServer((req, res) => {
+  const u = new URL(req.url || '/', `http://127.0.0.1:${PORT}`)
+  const host = req.headers.host || ''
+  if (host && !/^127\.0\.0\.1(:\d+)?$|^localhost(:\d+)?$/i.test(host)) {
+    res.writeHead(403)
+    res.end('Forbidden')
+    return
+  }
+  if (u.pathname === '/api/health') {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ ok: true, standalone: true, port: PORT }))
+    return
+  }
+  const reqToken = u.searchParams.get('t') || req.headers['x-flow-token'] || ''
+  if (reqToken !== token) {
+    res.writeHead(401)
+    res.end('Unauthorized')
+    return
+  }
+  if (u.pathname === '/' || u.pathname === '/index.html') {
+    const html = readFileSync(join(HERE, 'editor.html'), 'utf8')
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+    res.end(html)
+    return
+  }
+  if (u.pathname === '/api/events') {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' })
+    res.write(`data: ${JSON.stringify(buildState())}\n\n`)
+    clients.add(res)
+    req.on('close', () => clients.delete(res))
+    return
+  }
+  if (u.pathname === '/api/state') {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(buildState()))
+    return
+  }
+  if (u.pathname === '/api/op' && req.method === 'POST') {
+    let body = ''
+    req.setEncoding('utf8')
+    req.on('data', chunk => { body += chunk })
+    req.on('end', () => {
+      try {
+        const parsed = JSON.parse(body || '{}')
+        handleOp(parsed.op, parsed.rev)
+        res.writeHead(204)
+        res.end()
+      } catch (err) {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }))
+      }
+    })
+    return
+  }
+  res.writeHead(404)
+  res.end('Not found')
+})
+
+server.listen(PORT, '127.0.0.1', () => {
+  writeLiveJson(PORT, token)
+  if (wantsOpen) launchWindow(`http://127.0.0.1:${PORT}/?t=${encodeURIComponent(token)}`)
+})
