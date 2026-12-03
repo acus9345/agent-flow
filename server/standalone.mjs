@@ -485,6 +485,13 @@ const server = createServer((req, res) => {
     req.on('close', () => clients.delete(res))
     return
   }
+  if (u.pathname === '/api/models') {
+    const refresh = u.searchParams.get('refresh') === '1'
+    catalogModels = discoverLocalModels({ refresh })
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ ok: true, models: catalogModels }))
+    return
+  }
   if (u.pathname === '/api/state') {
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(JSON.stringify(buildState()))

@@ -709,17 +709,32 @@ let availableCatalogModels: { runner: string; value: string; label: string }[] =
 
 async function loadCatalogModels($: $, refresh = false): Promise<void> {
   catalogModelsLoaded = true
+  const parseList = (raw: string) => {
+    const parsed: unknown = JSON.parse(raw || '[]')
+    return Array.isArray(parsed)
+      ? parsed.filter(
+          (m): m is { runner: string; value: string; label: string } =>
+            isRecord(m) && typeof m.runner === 'string' && typeof m.value === 'string' && typeof m.label === 'string',
+        )
+      : []
+  }
+  if (!refresh) {
+    try {
+      const home = ((await $.env.get('USERPROFILE').catch(() => undefined)) || (await $.env.get('HOME').catch(() => undefined)) || '').replace(/\\/g, '/')
+      if (home !== '') {
+        const cached = parseList(String(await $.fs.read(`${home}/.agent-flow/models-cache.json`)))
+        if (cached.length > 0) {
+          availableCatalogModels = cached
+          return
+        }
+      }
+    } catch {}
+  }
   try {
-    const script = `${pluginRoot}/cli/run-local.mjs`
-    const args = [script, '--models', '--json', ...(refresh ? ['--refresh'] : [])]
-    const res = await $.process.run('node', args, { timeoutMs: 10_000 })
-    const parsed = JSON.parse(String(res.stdout || '[]'))
-    if (Array.isArray(parsed)) {
-      availableCatalogModels = parsed.filter(
-        (m): m is { runner: string; value: string; label: string } =>
-          isRecord(m) && typeof m.runner === 'string' && typeof m.value === 'string' && typeof m.label === 'string',
-      )
-    }
+    const script = `${$.plugin.root}/cli/run-local.mjs`
+    const res = await $.process.run(['node', script, '--models', '--json', ...(refresh ? ['--refresh'] : [])], { timeoutMs: 12_000 })
+    const list = parseList(String(res.stdout || '[]'))
+    if (list.length > 0 || refresh) availableCatalogModels = list
   } catch {
     // Keep last known models if local CLI probe fails.
   }

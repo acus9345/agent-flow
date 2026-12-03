@@ -19,9 +19,12 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 use serde_json::{json, Value};
 
@@ -223,6 +226,36 @@ impl Server {
         same_secret(given.unwrap_or("").as_bytes(), self.token.as_bytes())
     }
 
+    fn load_models(&self, refresh: bool) -> Value {
+        let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default();
+        if !refresh && !home.is_empty() {
+            let cache = PathBuf::from(&home).join(".agent-flow").join("models-cache.json");
+            if let Ok(raw) = fs::read_to_string(&cache) {
+                if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&raw) {
+                    if !arr.is_empty() {
+                        return Value::Array(arr);
+                    }
+                }
+            }
+        }
+        let script = self.dir.parent().unwrap_or(&self.dir).join("cli").join("run-local.mjs");
+        if script.exists() {
+            let mut cmd = Command::new("node");
+            cmd.arg(&script).arg("--models").arg("--json");
+            if refresh {
+                cmd.arg("--refresh");
+            }
+            #[cfg(windows)]
+            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            if let Ok(out) = cmd.output() {
+                if let Ok(Value::Array(arr)) = serde_json::from_slice::<Value>(&out.stdout) {
+                    return Value::Array(arr);
+                }
+            }
+        }
+        Value::Array(Vec::new())
+    }
+
     /// The live sessions, after dropping those that stopped checking in.
     fn live_sessions(shared: &mut Shared) -> Vec<Value> {
         let now = now_ms();
@@ -300,6 +333,14 @@ impl Server {
             }
             ("GET", "/api/health") => {
                 send_json(&mut stream, &json!({ "ok": true, "standalone": false }));
+            }
+            ("GET", "/api/models") => {
+                if !self.token_ok(header_token.or(query_token.as_deref())) {
+                    return send(&mut stream, 401, b"bad token", plain);
+                }
+                let refresh = query_param(&req.query, "refresh").as_deref() == Some("1");
+                let models = self.load_models(refresh);
+                send_json(&mut stream, &json!({ "ok": true, "models": models }));
             }
             ("GET", "/api/state") => {
                 if !self.token_ok(header_token.or(query_token.as_deref())) {

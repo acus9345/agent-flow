@@ -3782,7 +3782,30 @@ const DEFAULT_RUNNERS = [
 ]
 const runnerList = () => (S && Array.isArray(S.runners) && S.runners.length ? S.runners : DEFAULT_RUNNERS)
 const runnerShort = r => ({ claude: 'Claude', antigravity: 'Antigravity', codex: 'Codex', opencode: 'OpenCode', dsh: 'dsh', cursor: 'Cursor', zcode: 'ZCode' }[r] || r || 'Claude')
-const catalogModels = () => (S && Array.isArray(S.catalogModels) ? S.catalogModels : [])
+let fetchedCatalogModels = []
+let modelsFetchInFlight = false
+let modelsFetchDone = false
+function fetchCatalogModels(refresh = false) {
+  if (!token || modelsFetchInFlight) return
+  modelsFetchInFlight = true
+  fetch('/api/models?' + (refresh ? 'refresh=1&' : '') + 't=' + encodeURIComponent(token))
+    .then(r => (r.ok ? r.json() : null))
+    .then(j => {
+      if (j && Array.isArray(j.models)) {
+        fetchedCatalogModels = j.models
+        modelsFetchDone = true
+        if (settingsOpen && settingsTab === 'models') renderSettingsBody(true)
+        renderNodes()
+      }
+    })
+    .catch(() => {})
+    .finally(() => { modelsFetchInFlight = false })
+}
+const catalogModels = () => {
+  if (S && Array.isArray(S.catalogModels) && S.catalogModels.length) return S.catalogModels
+  if (!modelsFetchDone && !modelsFetchInFlight && token) fetchCatalogModels(false)
+  return fetchedCatalogModels
+}
 const modelKeyOf = (runner, value) => `${runner}:${value}`
 function extraModelsList() { return Array.isArray(flow && flow.extraModels) ? flow.extraModels : [] }
 function parseModelKey(key) {
@@ -4195,7 +4218,7 @@ function renderSettingsBody(keepScroll) {
     const mf = el('mFilter')
     mf.value = skillFilter
     mf.addEventListener('input', () => { skillFilter = mf.value; renderSettingsBody(true) })
-    el('mRefresh').addEventListener('click', () => { send({ op: 'refresh-models' }); toast('Scanning installed local agent models…') })
+    el('mRefresh').addEventListener('click', () => { send({ op: 'refresh-models' }); fetchCatalogModels(true); toast('Scanning installed local agent models…') })
     el('mClearAll').addEventListener('click', () => saveModels([]))
 
     const groupsEl = el('mGroups')
