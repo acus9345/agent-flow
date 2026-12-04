@@ -620,18 +620,46 @@
   .pill {
     position: absolute;
     transform: translate(-50%, -50%);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 22px;
+    max-width: 176px;
     white-space: nowrap;
     font-size: 11.5px;
+    line-height: 1;
     background: #232323;
     border: 1px solid #363636;
     border-radius: 999px;
-    padding: 2px 10px;
+    padding: 0 10px;
     cursor: pointer;
     user-select: none;
     font-variant-numeric: tabular-nums;
-    transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, transform 160ms var(--ease-spring), box-shadow var(--dur-fast) ease;
+    transition: max-width 220ms var(--ease-out), background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, transform 160ms var(--ease-spring), box-shadow var(--dur-fast) ease;
   }
-  .pill:hover { background: #2d2d2d; border-color: #525252; transform: translate(-50%, -50%) scale(1.04); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35); }
+  .pill-t {
+    display: block;
+    overflow: hidden;
+    white-space: nowrap;
+    line-height: 1;
+    transform: translateY(-0.5px);
+  }
+  .pill.clip .pill-t {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
+  }
+  .pill:hover {
+    max-width: 480px;
+    z-index: 30;
+    background: #2d2d2d;
+    border-color: #525252;
+    transform: translate(-50%, -50%) scale(1.04);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
+  }
+  .pill.clip:hover .pill-t {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
   .pill:active { transform: translate(-50%, -50%) scale(0.97); }
   .pill.ask { border-style: dashed; }
   .wdot { position: absolute; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 50%; background: currentColor; pointer-events: none; }
@@ -665,12 +693,13 @@
   .node.st-failed { border-color: var(--error); }
   .node.st-skipped { border-style: dashed; }
 
-  .head { display: flex; align-items: center; gap: 6px; padding: 9px 12px 0 12px; cursor: move; }
-  .fold { width: 24px; height: 24px; margin-left: -4px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: #a5a29c; font-size: 11px; line-height: 24px; flex: none; transition: transform 200ms var(--ease-spring), background-color var(--dur-fast) ease, color var(--dur-fast) ease; }
+  .head { display: flex; align-items: center; gap: 5px; padding: 9px 12px 0 12px; cursor: move; }
+  .fold { width: 22px; height: 22px; margin-left: -2px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: #a5a29c; font-size: 11px; line-height: 22px; flex: none; transition: transform 200ms var(--ease-spring), background-color var(--dur-fast) ease, color var(--dur-fast) ease; }
   .fold:hover { background: #323232; color: var(--text); }
   .node.folded .fold { transform: rotate(-90deg); }
-  .name { flex: 1; font-weight: 500; font-size: 13.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .rename { flex: 1; padding: 1px 6px; }
+  .name { flex: 0 1 auto; min-width: 0; font-weight: 500; font-size: 13.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rename { flex: 1; min-width: 0; padding: 1px 6px; }
+  .state { margin-left: auto; }
   .num, .state { color: #9f9c96; font-size: 11.5px; font-variant-numeric: tabular-nums; flex: none; }
   .state.running { color: var(--warning); }
   .state.done { color: var(--success); }
@@ -686,12 +715,14 @@
 
   .mcards { display: flex; flex-wrap: wrap; gap: 4px; padding: 5px 12px 6px 12px; }
   .mc {
-    display: flex; align-items: center; gap: 5px;
-    padding: 2px 10px 2px 2px;
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 22px;
+    padding: 0 10px 0 2px;
     border: 1px solid var(--line-2);
     border-radius: 999px;
     background: #2a2a2a;
     font-size: 11.5px;
+    line-height: 1;
     color: var(--text-2);
     cursor: grab;
     user-select: none;
@@ -1760,7 +1791,7 @@ const info = id => (S && S.view && S.view[id]) || { number: null, who: '', tags:
 const nodeBox = id => nodesEl.querySelector(`.node[data-id="${CSS.escape(id)}"]`)
 const whens = () => (S && S.whens) || [{ when: '', label: 'Always', short: '', color: WIRE }]
 const presetOf = when => whens().find(p => p.when === when)
-const whenShort = when => { const p = presetOf(when); return p ? p.short : (when.length > 22 ? `if ${when.slice(0, 21)}…` : `if ${when}`) }
+const whenShort = when => { const p = presetOf(when); return p ? p.short : `if ${when}` }
 const whenColor = when => { const p = presetOf(when); return p ? p.color : 'rgb(169,156,248)' }
 const sameWire = (a, b) => !!a && !!b && a.from === b.from && a.to === b.to
 
@@ -1861,7 +1892,7 @@ function render() {
 }
 
 const NODE_HTML = `
-  <div class="head"><button class="fold" title="Fold">&#9662;</button><span class="name" title="Double-click to rename"></span><input class="rename" type="text" maxlength="80" hidden><span class="state"></span><span class="num"></span></div>
+  <div class="head"><span class="name" title="Double-click to rename"></span><input class="rename" type="text" maxlength="80" hidden><button class="fold" title="Fold">&#9662;</button><span class="state"></span><span class="num"></span></div>
   <div class="slots"><span class="slot"><i class="dot" data-port="in" title="Input"></i></span><span class="slot out"><i class="dot" data-port="next" title="Drag to the step that runs next"></i></span><span class="slot out"><i class="dot" data-port="loop" title="Drag back to an earlier step to loop"></i></span><span class="slot out"><i class="dot" data-port="advise" data-pos="top" title="Drag to a step whose agents may ask this advisor"></i></span><span class="slot out"><i class="dot" data-port="advise" data-pos="bottom" title="Drag to a step whose agents may ask this advisor"></i></span><span class="slot out"><i class="dot" data-port="report" data-pos="top" title="Drag to a step that reports to this card when it finishes"></i></span><span class="slot out"><i class="dot" data-port="report" data-pos="bottom" title="Drag to a step that reports to this card when it finishes"></i></span></div>
   <div class="adv-empty">Drag agents here from the sidebar.</div>
   <div class="tele"></div>
@@ -2259,9 +2290,13 @@ function renderWires() {
     if (label.ghost) continue
     const pill = document.createElement('div')
     pill.className = 'pill' + (label.ghost ? ' ghost' : '')
-    pill.textContent = label.text
+    const pillText = document.createElement('span')
+    pillText.className = 'pill-t'
+    pillText.textContent = label.text
+    pill.appendChild(pillText)
     if (!label.ghost) pill.style.color = label.color
     labels.appendChild(pill)
+    if (pillText.scrollWidth > pillText.clientWidth + 1) pill.classList.add('clip')
     const spot = clearSpot(line, c.mid, pill.offsetWidth, pill.offsetHeight, taken)
     pill.style.left = spot.x + 'px'
     pill.style.top = spot.y + 'px'
