@@ -693,7 +693,7 @@
   .node.st-failed { border-color: var(--error); }
   .node.st-skipped { border-style: dashed; }
 
-  .head { display: flex; align-items: center; gap: 6px; padding: 8px 12px 2px 12px; cursor: move; }
+  .head { display: flex; align-items: center; gap: 6px; padding: 8px 22px 2px 22px; cursor: move; }
   .fold { width: 22px; height: 22px; margin-left: -4px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: #a5a29c; font-size: 11px; line-height: 22px; flex: none; transition: transform 200ms var(--ease-spring), background-color var(--dur-fast) ease, color var(--dur-fast) ease; }
   .fold:hover { background: #323232; color: var(--text); }
   .node.folded .fold { transform: rotate(-90deg); }
@@ -755,9 +755,9 @@
   /* Connector Dots */
   .slots { position: absolute; inset: 0; pointer-events: none; }
   .dot { position: absolute; width: 9px; height: 9px; border-radius: 50%; background: #6b6964; border: 0; color: #b5b2aa; pointer-events: auto; transition: transform 180ms var(--ease-spring), background-color var(--dur-fast) ease, box-shadow 180ms ease; }
-  .dot[data-port="in"] { left: -4.5px; top: 16px; }
-  .dot[data-port="next"] { right: -4.5px; top: 16px; cursor: crosshair; }
-  .dot[data-port="loop"] { right: -4.5px; top: 34px; cursor: crosshair; background: color-mix(in srgb, var(--warning) 78%, #222); color: var(--warning); }
+  .dot[data-port="in"] { left: 7px; top: 14px; }
+  .dot[data-port="next"] { right: 7px; top: 14px; cursor: crosshair; }
+  .dot[data-port="loop"] { right: 7px; top: 32px; cursor: crosshair; background: color-mix(in srgb, var(--warning) 78%, #222); color: var(--warning); }
   .dot[data-port="advise"] { left: 50%; bottom: 6px; margin-left: -4.5px; cursor: crosshair; background: color-mix(in srgb, var(--link) 80%, #222); color: var(--link); }
   .dot[data-port="advise"][data-pos="top"] { top: 6.5px; bottom: auto; }
   .dot[data-port="report"] { left: 50%; bottom: 6px; margin-left: -4.5px; cursor: crosshair; background: color-mix(in srgb, var(--success) 80%, #222); color: var(--success); }
