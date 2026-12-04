@@ -714,8 +714,8 @@
 
   .mcards { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 12px 4px 12px; }
   .mc {
-    display: inline-flex; align-items: center; gap: 5px;
-    height: 22px;
+    display: inline-flex; align-items: center; gap: 6px;
+    height: 24px;
     padding: 0 10px 0 2px;
     border: 1px solid var(--line-2);
     border-radius: 999px;
@@ -728,7 +728,8 @@
   }
   .mc:hover { border-color: var(--line-3); color: var(--text); }
   .mc.picked { background: var(--claude-soft); border-color: var(--claude); }
-  .mc .av { width: 18px; height: 18px; font-size: 9px; }
+  .mc .av { width: 18px; height: 18px; font-size: 9px; line-height: 1; }
+  .mc > span:not(.av) { transform: translateY(-0.5px); }
 
   .rec {
     margin: 0 12px 10px 12px;
