@@ -665,29 +665,29 @@
   .node.st-failed { border-color: var(--error); }
   .node.st-skipped { border-style: dashed; }
 
-  .head { display: flex; align-items: center; gap: 6px; padding: 9px 22px 0 22px; cursor: move; }
-  .fold { width: 18px; height: 18px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--muted); font-size: 11px; line-height: 18px; flex: none; transition: transform 200ms var(--ease-spring), background-color var(--dur-fast) ease, color var(--dur-fast) ease; }
+  .head { display: flex; align-items: center; gap: 6px; padding: 9px 12px 0 12px; cursor: move; }
+  .fold { width: 24px; height: 24px; margin-left: -4px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: #a5a29c; font-size: 11px; line-height: 24px; flex: none; transition: transform 200ms var(--ease-spring), background-color var(--dur-fast) ease, color var(--dur-fast) ease; }
   .fold:hover { background: #323232; color: var(--text); }
   .node.folded .fold { transform: rotate(-90deg); }
   .name { flex: 1; font-weight: 500; font-size: 13.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .rename { flex: 1; padding: 1px 6px; }
-  .num, .state { color: var(--dim); font-size: 11.5px; font-variant-numeric: tabular-nums; flex: none; }
+  .num, .state { color: #9f9c96; font-size: 11.5px; font-variant-numeric: tabular-nums; flex: none; }
   .state.running { color: var(--warning); }
   .state.done { color: var(--success); }
   .state.failed { color: var(--error); }
-  .tele { padding: 2px 12px 0 32px; color: var(--dim); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+  .tele { padding: 2px 12px 0 12px; color: #9f9c96; font-size: 11.5px; font-variant-numeric: tabular-nums; }
   .tele:empty { display: none; }
   .node.st-running .tele { color: var(--warning); }
-  .summary { padding: 2px 12px 9px 32px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+  .summary { padding: 2px 12px 9px 12px; color: var(--muted); font-size: 12px; line-height: 1.45; }
   .summary div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .summary .what { color: var(--dim); }
-  .adv-empty { display: none; color: var(--dim); font-size: 12px; padding: 4px 12px 8px 32px; }
+  .summary .what { color: #a5a29c; }
+  .adv-empty { display: none; color: #9f9c96; font-size: 12px; padding: 4px 12px 8px 12px; }
   .node.k-advisor.empty .adv-empty, .node.k-report.empty .adv-empty { display: block; }
 
-  .mcards { display: flex; flex-wrap: wrap; gap: 4px; padding: 5px 12px 6px 30px; }
+  .mcards { display: flex; flex-wrap: wrap; gap: 4px; padding: 5px 12px 6px 12px; }
   .mc {
     display: flex; align-items: center; gap: 5px;
-    padding: 2px 8px 2px 2px;
+    padding: 2px 10px 2px 2px;
     border: 1px solid var(--line-2);
     border-radius: 999px;
     background: #2a2a2a;
@@ -701,7 +701,7 @@
   .mc .av { width: 18px; height: 18px; font-size: 9px; }
 
   .rec {
-    margin: 0 10px 10px 30px;
+    margin: 0 12px 10px 12px;
     padding: 6px 8px;
     border: 1px solid #303030;
     border-radius: 8px;
@@ -724,9 +724,9 @@
   /* Connector Dots */
   .slots { position: absolute; inset: 0; pointer-events: none; }
   .dot { position: absolute; width: 9px; height: 9px; border-radius: 50%; background: #6b6964; border: 0; color: #b5b2aa; pointer-events: auto; transition: transform 180ms var(--ease-spring), background-color var(--dur-fast) ease, box-shadow 180ms ease; }
-  .dot[data-port="in"] { left: 7px; top: 14px; }
-  .dot[data-port="next"] { right: 7px; top: 14px; cursor: crosshair; }
-  .dot[data-port="loop"] { right: 7px; top: 32px; cursor: crosshair; background: color-mix(in srgb, var(--warning) 78%, #222); color: var(--warning); }
+  .dot[data-port="in"] { left: -4.5px; top: 16px; }
+  .dot[data-port="next"] { right: -4.5px; top: 16px; cursor: crosshair; }
+  .dot[data-port="loop"] { right: -4.5px; top: 34px; cursor: crosshair; background: color-mix(in srgb, var(--warning) 78%, #222); color: var(--warning); }
   .dot[data-port="advise"] { left: 50%; bottom: 6px; margin-left: -4.5px; cursor: crosshair; background: color-mix(in srgb, var(--link) 80%, #222); color: var(--link); }
   .dot[data-port="advise"][data-pos="top"] { top: 6.5px; bottom: auto; }
   .dot[data-port="report"] { left: 50%; bottom: 6px; margin-left: -4.5px; cursor: crosshair; background: color-mix(in srgb, var(--success) 80%, #222); color: var(--success); }
@@ -750,7 +750,7 @@
   .node:not(.sel) .widgets .area:has(> textarea[data-f="task"]), .node:not(.sel) .widgets .btn-row { display: none; }
   .node:not(.sel) .summary .who { display: none; }
   .node:not(.sel) .widgets .area.disc { display: none; }
-  .node.k-discussion:not(.sel) .summary .who, .node.k-advisor:not(.sel) .summary .who, .node.k-report:not(.sel) .summary .who { display: block; }
+  .node.k-advisor:not(.sel) .summary .who, .node.k-report:not(.sel) .summary .who { display: block; }
   .node.sel .summary { display: none; }
   .node.folded .widgets, .node.folded .summary { display: none; }
   .node.folded .head { padding-bottom: 9px; }
@@ -758,20 +758,22 @@
   .row-f { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 24px; min-width: 0; }
   .row-f > span { color: var(--muted); white-space: nowrap; font-size: 12.5px; }
   .row-f select { width: auto; min-width: 122px; max-width: 164px; padding: 3px 22px 3px 8px; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; }
+  .row-f select[data-f="rounds"] { font-variant-numeric: tabular-nums; }
+  .row-toggles { display: flex; flex-direction: column; gap: 7px; padding-top: 7px; margin-top: 2px; border-top: 1px solid #2e2e2e; }
   .sqf select { min-width: 136px; }
   .shf input { font: 12px/1.4 var(--font-mono); }
   .area { display: flex; flex-direction: column; gap: 4px; }
   .area > span { color: var(--muted); font-size: 12.5px; }
   .area textarea { resize: none; min-height: 48px; overflow: hidden; font-size: 12.5px; }
   .parts { display: flex; flex-direction: column; gap: 6px; }
-  .part { display: flex; flex-direction: column; gap: 5px; padding: 7px; border: 1px solid var(--line-2); border-radius: 9px; background: #1d1d1d; min-width: 0; }
+  .part { display: flex; flex-direction: column; gap: 5px; padding: 7px; border: 1px solid var(--line-2); border-radius: 8px; background: #1d1d1d; min-width: 0; }
   .part-head { display: flex; gap: 5px; align-items: center; min-width: 0; }
-  .part-head input { flex: 1; min-width: 0; padding: 3px 7px; font-size: 12.5px; }
-  .part-head .x { width: 24px; height: 24px; padding: 0; color: var(--muted); flex: none; }
+  .part-head input { flex: 1; min-width: 0; padding: 3px 7px; font-size: 12.5px; border-radius: 5px; }
+  .part-head .x { width: 24px; height: 24px; padding: 0; color: #a5a29c; flex: none; border-radius: 5px; }
   .part-meta { display: flex; gap: 5px; align-items: center; min-width: 0; }
-  .part-meta select[data-pf="model"] { flex: 1 1 0; min-width: 0; width: 0; padding: 3px 20px 3px 7px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
-  .part-meta select[data-pf="effort"] { flex: 0 0 auto; width: auto; max-width: 92px; padding: 3px 20px 3px 7px; font-size: 12px; }
-  .part textarea { resize: none; min-height: 34px; overflow: hidden; font-size: 12px; }
+  .part-meta select[data-pf="model"] { flex: 1 1 0; min-width: 0; width: 0; padding: 3px 20px 3px 7px; font-size: 12px; border-radius: 5px; overflow: hidden; text-overflow: ellipsis; }
+  .part-meta select[data-pf="effort"] { flex: 0 0 auto; width: auto; max-width: 92px; padding: 3px 20px 3px 7px; font-size: 12px; border-radius: 5px; }
+  .part textarea { resize: none; min-height: 34px; overflow: hidden; font-size: 12px; border-radius: 5px; }
   .btn-row { display: flex; gap: 6px; }
   .btn-row button { flex: 1; font-size: 12.5px; }
 
@@ -1867,7 +1869,9 @@ const NODE_HTML = `
   <div class="summary"><div class="who"></div><div class="what"></div></div>
   <div class="rec" title="Open full record"></div>
   <div class="widgets">
-    <label class="row-f"><span>Agent</span><select data-f="kind"><option value="main">main agent</option><option value="subagent">subagent</option><option value="discussion">discussion</option><option value="squad">squad</option><option value="shell">shell</option><option value="advisor">advisor</option><option value="report">report</option></select></label>
+    <div class="area"><span class="task-label">Task</span><textarea data-f="task" rows="2" placeholder="e.g., Review the diff for bugs"></textarea></div>
+    <div class="btn-row"><button class="b-design">Generate prompt</button><button class="b-prompt">Edit prompt</button></div>
+    <label class="row-f"><span>Step type</span><select data-f="kind"><option value="main">Main agent</option><option value="subagent">Subagent</option><option value="discussion">Discussion</option><option value="squad">Squad</option><option value="shell">Shell</option><option value="advisor">Advisor</option><option value="report">Report</option></select></label>
     <label class="row-f shf" style="flex-direction:column;align-items:stretch"><span>Command (exit 0 passes)</span><input type="text" data-f="command" placeholder="npm test" spellcheck="false"></label>
     <label class="row-f sqf"><span>Squad</span><select data-f="squad"></select></label>
     <label class="row-f sub"><span>Runtime</span><select data-f="runner"></select></label>
@@ -1875,11 +1879,11 @@ const NODE_HTML = `
     <label class="row-f eff"><span>Effort</span><select data-f="effort"></select></label>
     <label class="row-f sub"><span>Tools</span><select data-f="readOnly"><option value="read">read-only</option><option value="all">all</option></select></label>
     <label class="row-f disc"><span>Rounds</span><select data-f="rounds"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></label>
-    <div class="area disc adv"><span>Agents</span><div class="parts"></div><button class="b-addpart">Add agent</button></div>
-    <label class="row-f"><span>Ask me first</span><input type="checkbox" class="switch" data-f="askFirst"></label>
-    <label class="row-f"><span>Enabled</span><input type="checkbox" class="switch" data-f="enabled"></label>
-    <div class="area"><span class="task-label">Task</span><textarea data-f="task" rows="2" placeholder="e.g. review the diff for bugs"></textarea></div>
-    <div class="btn-row"><button class="b-design">Design prompt</button><button class="b-prompt">Edit prompt</button></div>
+    <div class="area disc adv"><span>Participants</span><div class="parts"></div><button class="b-addpart">Add participant</button></div>
+    <div class="row-toggles">
+      <label class="row-f"><span>Ask before running</span><input type="checkbox" class="switch" data-f="askFirst"></label>
+      <label class="row-f"><span>Enabled</span><input type="checkbox" class="switch" data-f="enabled"></label>
+    </div>
   </div>`
 
 function setValue(input, value) {
@@ -1925,7 +1929,9 @@ function renderNodes() {
     const state = box.querySelector('.state')
     state.textContent = status === 'idle' ? '' : status + runs
     state.className = 'state ' + status
-    box.querySelector('.fold').innerHTML = '&#9662;'
+    const foldBtn = box.querySelector('.fold')
+    foldBtn.innerHTML = '&#9662;'
+    foldBtn.setAttribute('aria-expanded', String(!n.collapsed))
     setValue(box.querySelector('[data-f=kind]'), n.kind)
     const runSel = box.querySelector('[data-f=runner]')
     const runners = runnerList()
@@ -1972,15 +1978,15 @@ function renderNodes() {
       input.checked = n[f]
     }
     box.querySelector('.who').textContent = [whoText(n), (n.kind === 'main' || n.kind === 'subagent') && n.effort ? n.effort + ' effort' : '', n.kind === 'subagent' && n.readOnly ? 'read-only' : '', n.askFirst ? 'asks first' : '', n.enabled ? '' : 'off'].filter(Boolean).join(', ')
-    box.querySelector('.what').textContent = n.task || (n.kind === 'discussion' ? 'no topic yet' : 'no task yet')
+    box.querySelector('.what').textContent = n.task || (n.kind === 'discussion' ? 'No topic set.' : 'No task set.')
     const task = box.querySelector('[data-f=task]')
     setValue(task, n.task)
     autosize(task)
-    box.querySelector('.b-prompt').textContent = n.prompt.trim() ? 'Edit prompt' : 'Write prompt'
+    box.querySelector('.b-prompt').textContent = 'Edit prompt'
     const design = box.querySelector('.b-design')
     const busy = S && S.designing
     design.disabled = !!busy
-    design.textContent = busy === n.id ? 'Designing…' : 'Design prompt'
+    design.textContent = busy === n.id ? 'Generating…' : 'Generate prompt'
   }
   for (const box of [...nodesEl.children]) {
     if (seen.has(box.dataset.id) || box.dataset.leaving) continue
@@ -2091,9 +2097,9 @@ function whoText(n) {
 }
 
 const MAX_PARTS = 12
-const PART_HTML = `<div class="part-head"><input type="text" data-pf="name" maxlength="40" placeholder="Name"><button class="x" title="Remove">&times;</button></div>
-  <div class="part-meta"><select data-pf="model"></select><select data-pf="effort" title="Effort"></select></div>
-  <textarea data-pf="role" rows="1" placeholder="e.g. argue for the simplest fix"></textarea>`
+const PART_HTML = `<div class="part-head"><input type="text" data-pf="name" maxlength="40" placeholder="Name" aria-label="Participant name"><button class="x" title="Remove">&times;</button></div>
+  <div class="part-meta"><select data-pf="model" aria-label="Model" title="Model"></select><select data-pf="effort" aria-label="Effort" title="Effort"></select></div>
+  <textarea data-pf="role" rows="1" aria-label="Role instructions" placeholder="e.g., Argue for the simplest fix"></textarea>`
 
 // The discussion's agents: rows rebuilt only when their number changes, so typing keeps its place.
 function renderParts(box, n, models) {
@@ -2119,7 +2125,9 @@ function renderParts(box, n, models) {
     const role = row.querySelector('[data-pf=role]')
     setValue(role, p.role)
     autosize(role)
-    row.querySelector('.x').disabled = n.kind === 'discussion' && ps.length <= 2
+    const rmBtn = row.querySelector('.x')
+    rmBtn.disabled = n.kind === 'discussion' && ps.length <= 2
+    rmBtn.setAttribute('aria-label', `Remove ${p.name || 'participant'}`)
   })
   box.querySelector('.b-addpart').disabled = ps.length >= MAX_PARTS
 }
