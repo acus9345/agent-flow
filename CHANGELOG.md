@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.3] - 2026-12-04
+
+- Unify global select styling with crisp SVG chevron and baseline alignment, fix concentric participant pill insets, and restore port dots inside card edges.
+
 ## [0.1.2] - 2026-12-04
 
 - Update server.rs, agent-flow-server.exe, editor.html, mcp-server.mjs, standalone.mjs, agy-hook.mjs, flow.ts, register.tsx, af.mjs, run-local.mjs, and GUIDE.md.
