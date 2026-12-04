@@ -693,13 +693,12 @@
   .node.st-failed { border-color: var(--error); }
   .node.st-skipped { border-style: dashed; }
 
-  .head { display: flex; align-items: center; gap: 5px; padding: 9px 12px 0 12px; cursor: move; }
-  .fold { width: 22px; height: 22px; margin-left: -2px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: #a5a29c; font-size: 11px; line-height: 22px; flex: none; transition: transform 200ms var(--ease-spring), background-color var(--dur-fast) ease, color var(--dur-fast) ease; }
+  .head { display: flex; align-items: center; gap: 6px; padding: 9px 12px 0 12px; cursor: move; }
+  .fold { width: 22px; height: 22px; margin-left: -4px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: #a5a29c; font-size: 11px; line-height: 22px; flex: none; transition: transform 200ms var(--ease-spring), background-color var(--dur-fast) ease, color var(--dur-fast) ease; }
   .fold:hover { background: #323232; color: var(--text); }
   .node.folded .fold { transform: rotate(-90deg); }
-  .name { flex: 0 1 auto; min-width: 0; font-weight: 500; font-size: 13.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .name { flex: 1; min-width: 0; font-weight: 500; font-size: 13.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .rename { flex: 1; min-width: 0; padding: 1px 6px; }
-  .state { margin-left: auto; }
   .num, .state { color: #9f9c96; font-size: 11.5px; font-variant-numeric: tabular-nums; flex: none; }
   .state.running { color: var(--warning); }
   .state.done { color: var(--success); }
@@ -713,7 +712,7 @@
   .adv-empty { display: none; color: #9f9c96; font-size: 12px; padding: 4px 12px 8px 12px; }
   .node.k-advisor.empty .adv-empty, .node.k-report.empty .adv-empty { display: block; }
 
-  .mcards { display: flex; flex-wrap: wrap; gap: 4px; padding: 5px 12px 6px 8px; }
+  .mcards { display: flex; flex-wrap: wrap; gap: 4px; padding: 5px 12px 6px 12px; }
   .mc {
     display: inline-flex; align-items: center; gap: 5px;
     height: 22px;
@@ -1892,7 +1891,7 @@ function render() {
 }
 
 const NODE_HTML = `
-  <div class="head"><span class="name" title="Double-click to rename"></span><input class="rename" type="text" maxlength="80" hidden><button class="fold" title="Fold">&#9662;</button><span class="state"></span><span class="num"></span></div>
+  <div class="head"><button class="fold" title="Fold">&#9662;</button><span class="name" title="Double-click to rename"></span><input class="rename" type="text" maxlength="80" hidden><span class="state"></span><span class="num"></span></div>
   <div class="slots"><span class="slot"><i class="dot" data-port="in" title="Input"></i></span><span class="slot out"><i class="dot" data-port="next" title="Drag to the step that runs next"></i></span><span class="slot out"><i class="dot" data-port="loop" title="Drag back to an earlier step to loop"></i></span><span class="slot out"><i class="dot" data-port="advise" data-pos="top" title="Drag to a step whose agents may ask this advisor"></i></span><span class="slot out"><i class="dot" data-port="advise" data-pos="bottom" title="Drag to a step whose agents may ask this advisor"></i></span><span class="slot out"><i class="dot" data-port="report" data-pos="top" title="Drag to a step that reports to this card when it finishes"></i></span><span class="slot out"><i class="dot" data-port="report" data-pos="bottom" title="Drag to a step that reports to this card when it finishes"></i></span></div>
   <div class="adv-empty">Drag agents here from the sidebar.</div>
   <div class="tele"></div>
