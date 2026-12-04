@@ -92,6 +92,8 @@ function savedClientSessions() {
     const cutoff = Date.now() - 24 * 60 * 60 * 1000
     for (const s of Object.values(agy)) {
       if (!s || typeof s !== 'object' || typeof s.id !== 'string' || !s.id) continue
+      const claimed = Math.max(Number(store.chats?.[s.id]) || 0, Number(s.claimed) || 0)
+      if (!claimed) continue
       const updated = Number(s.updatedAt || s.active || 0)
       if (updated > 0 && updated < cutoff) continue
       byId.set(s.id, {
@@ -101,7 +103,7 @@ function savedClientSessions() {
         cwd: typeof s.cwd === 'string' ? s.cwd : process.cwd(),
         transcriptPath: typeof s.transcriptPath === 'string' ? s.transcriptPath : '',
         client: 'antigravity',
-        claimed: typeof s.claimed === 'number' ? s.claimed : 0,
+        claimed,
         hookControlled: true,
       })
     }

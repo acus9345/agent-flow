@@ -1783,7 +1783,7 @@ export const register: Register = on => {
     lastTyped = { text: e.text.trim().startsWith('<') ? lastTyped.text : oneLine(e.text), at: Date.now() }
     void ensureStarted($).then(() => checkIn($))
     const flow = await read($, flowAtom)
-    if (flow.everyPrompt === false || (!flow.auto && !flow.nodes.some(n => n.enabled))) return next(e)
+    if (claimedAt === 0 || flow.everyPrompt !== true || (!flow.auto && !flow.nodes.some(n => n.enabled))) return next(e)
 
     return next({ ...e, context: [...(e.context ?? []), everyPromptContext(flow, autoTools($, sessionId))] })
   })
@@ -2120,7 +2120,7 @@ export const register: Register = on => {
             if (added !== undefined) await update($, selectedAtom, () => added ?? '')
           })} />
           <Button key="arrange" label="Arrange" onPress={act(() => op({ op: 'arrange' }))} />
-          <Button key="every" label={flow.everyPrompt !== false ? 'Every prompt: on' : 'Every prompt: off'} onPress={act(() => op({ op: 'every', on: !flow.everyPrompt }))} />
+          <Button key="every" label={flow.everyPrompt === true ? 'Every prompt: on' : 'Every prompt: off'} onPress={act(() => op({ op: 'every', on: !flow.everyPrompt }))} />
           {run.isActive && (
             <Button key="stop" label="Stop tracking" onPress={act(() => setRun($, r => ({ ...r, isActive: false, current: null, note: 'Tracking stopped' })))} />
           )}
