@@ -363,6 +363,12 @@ async function main() {
     store.viewing = conversationId
   }
 
+  // Only attach to chats where the user explicitly typed /agent-flow (claimed > 0).
+  // Unclaimed chats stay completely untouched — no sidebar clutter, no injected prompts.
+  if (!claimed) {
+    return emit({})
+  }
+
   if (transcriptPath) store.transcripts[conversationId] = transcriptPath
   store.agySessions[conversationId] = {
     id: conversationId,
@@ -443,7 +449,7 @@ async function main() {
       injectSteps.push({ systemMessage: { systemMessage: msg } })
       hookState[conversationId] = { turnOpen: true, lastInput: userText, lastAt: now }
       writeJson(STATE_FILE, hookState)
-    } else if (flow.everyPrompt !== false && isFreshTurn && queuedRuns.length === 0) {
+    } else if (claimed > 0 && flow.everyPrompt === true && isFreshTurn && queuedRuns.length === 0) {
       const ctx = buildEveryPromptContext(flow, conversationId)
       injectSteps.push({ systemMessage: { systemMessage: ctx } })
       hookState[conversationId] = { turnOpen: true, lastInput: userText, lastAt: now }
