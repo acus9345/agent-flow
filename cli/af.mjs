@@ -8,7 +8,7 @@ import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 // The mod's own workflow code, read as TypeScript (Node 22.6+ strips the types); its
 // note about the module type is noise for whoever runs this.
 process.removeAllListeners('warning')
@@ -815,6 +815,21 @@ async function main() {
       const on = rest[0] === 'auto' ? true : rest[0] === 'workflow' ? false : fail('mode auto|workflow')
       await sendOp({ op: 'auto', on })
       return console.log(`Mode: ${on ? 'auto' : 'workflow'}.`)
+    }
+
+    // Release the agy-inject toolkit (gated: checks, pack, checksums, notes).
+    case 'release': {
+      const dir = opt.dir || process.env.AGY_INJECT_DIR || join(homedir(), 'Downloads', 'nothing', 'agy-inject')
+      const script = join(dir, 'bin', 'release.mjs')
+      if (!existsSync(script)) fail(`no release pipeline at ${script} (pass --dir)`)
+      const flags = []
+      if (opt.bump) flags.push('--bump', String(opt.bump))
+      if (opt.commit) flags.push('--commit')
+      if (opt['dry-run']) flags.push('--dry-run')
+      const res = spawnSync(process.execPath, [script, ...flags], { cwd: dir, encoding: 'utf8', windowsHide: true, timeout: 600000 })
+      process.stdout.write(res.stdout ?? '')
+      process.stderr.write(res.stderr ?? '')
+      process.exit(res.status ?? 1)
     }
 
     default:

@@ -240,7 +240,7 @@ function buildInvocation(info, { prompt, model, effort, readOnly, conversationId
       // multi-turn session, live streaming) instead of shelling out to `agy`.
       // Detected through the bridge heartbeat; force with AGY_USE_BRIDGE=1.
       const bridgeAcp = join(HOME, 'Downloads', 'nothing', 'agy-inject', 'bin', 'agy-acp.mjs')
-      const beatFile = join(HOME, 'Downloads', 'nothing', 'work', 'bridge.heartbeat')
+      const beatFile = process.env.AGY_HEARTBEAT || join(HOME, 'Downloads', 'nothing', 'agy-inject', 'work', 'bridge.heartbeat')
       let bridgeUp = process.env.AGY_USE_BRIDGE === '1'
       if (!bridgeUp && existsSync(bridgeAcp) && existsSync(beatFile)) {
         try {

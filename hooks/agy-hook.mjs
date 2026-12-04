@@ -17,7 +17,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
 
 process.removeAllListeners('warning')
@@ -234,6 +234,7 @@ function antigravityRuntimeNote(chatId) {
     `- Report step progress using Agent Flow MCP tool \`flow_step\` (passing \`chat: "${chatId}"\`) or \`node "${rootPosix}/cli/af.mjs" --chat "${chatId}" step <id> running|done|failed|skipped --note "..."\`.`,
     `- For native Antigravity subagents, use \`invoke_subagent\` / \`send_message\`. For shell steps or steps routed to another local runtime (\`--runner\`), use \`run_command\`.`,
     `- To reshape the canvas live in Auto mode, call \`flow_edit\` (with \`chat: "${chatId}"\`) or \`node "${rootPosix}/cli/af.mjs" --chat "${chatId}" <command>\`.`,
+    `- When the user says "release it" / "ship it", run \`node "${rootPosix}/cli/af.mjs" release\` (add \`--bump patch\` or \`--commit\` if asked). It gates on \`install --check\` + \`ship --check\`, packs \`dist/agy-inject-<version>.zip\` with SHA256SUMS and release notes, and aborts before packing if a gate fails. Never pack or publish by hand, and report version/size/sha256 back.`,
   ].join('\n')
 }
 
@@ -442,7 +443,7 @@ async function main() {
       injectSteps.push({ systemMessage: { systemMessage: msg } })
       hookState[conversationId] = { turnOpen: true, lastInput: userText, lastAt: now }
       writeJson(STATE_FILE, hookState)
-    } else if (flow.everyPrompt === true && isFreshTurn && queuedRuns.length === 0) {
+    } else if (flow.everyPrompt !== false && isFreshTurn && queuedRuns.length === 0) {
       const ctx = buildEveryPromptContext(flow, conversationId)
       injectSteps.push({ systemMessage: { systemMessage: ctx } })
       hookState[conversationId] = { turnOpen: true, lastInput: userText, lastAt: now }
@@ -459,4 +460,9 @@ async function main() {
   return emit({})
 }
 
-main().catch(() => emit({}))
+// Exported so the agy-inject bridge can build the SAME workflow prompt the hook
+// injects, instead of inventing its own wrapper.
+export { buildRunPrompt, buildWorkflowSummary, flowOf, findStorePath, readJson }
+
+const isEntry = process.argv[1] ? pathToFileURL(process.argv[1]).href === import.meta.url : false
+if (isEntry) main().catch(() => emit({}))

@@ -1494,7 +1494,7 @@ const ADVISE_WHENS = [
 const INLINE_HEIGHT = 580
 
 let S = null                       // the latest state the mod pushed
-let flow = { nodes: [], edges: [], everyPrompt: false, squads: [] }
+let flow = { nodes: [], edges: [], everyPrompt: true, squads: [] }
 let selected = null
 let multi = new Set()               // cards picked together (right-drag a box, or Shift+click)
 let suppressMenu = false            // a right-drag selection ended: no context menu for it
@@ -2317,11 +2317,11 @@ function renderTop() {
     el('run').classList.toggle('busy', !!run.isActive)
   renderSess()
   const ev = el('every')
-  ev.classList.toggle('on', !!flow.everyPrompt)
-  chipText(ev, flow.everyPrompt ? 'Every prompt' : 'On send')
+  ev.classList.toggle('on', flow.everyPrompt !== false)
+  chipText(ev, flow.everyPrompt !== false ? 'Every prompt' : 'On send')
   el('back').disabled = !(S && S.history && S.history.back)
   el('fwd').disabled = !(S && S.history && S.history.forward)
-  ev.title = flow.everyPrompt ? 'Runs on every prompt you type' : 'Runs when you press Enter here'
+  ev.title = flow.everyPrompt !== false ? 'Runs on every prompt you type' : 'Runs when you press Enter here'
   chipText(el('mode'), flow.auto ? 'Auto' : 'Workflow')
   el('mode').classList.toggle('on', !!flow.auto)
   if (el('modepop').style.display === 'block' && el('modepop').dataset.for !== 'to') fillMode()
@@ -3703,7 +3703,7 @@ function renderChats() {
   const curSess = ((S && S.sessions) || []).find(x => x.id === v)
   const extHost = isExternalSession(v)
   el('task').placeholder = curSess && curSess.hookControlled
-    ? (flow && flow.everyPrompt
+    ? (flow && flow.everyPrompt !== false
         ? 'Type in Antigravity (On send is active) — or queue a mid-turn follow-up here'
         : 'Turn on "On send" and type in Antigravity — or queue a task for the next turn')
     : extHost
@@ -4713,8 +4713,8 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMode() 
 el('every').addEventListener('click', e => {
   e.stopPropagation()
   openMenuAbove([
-    [(flow.everyPrompt ? '' : '✓ ') + 'On send (Enter here)', () => send({ op: 'every', on: false })],
-    [(flow.everyPrompt ? '✓ ' : '') + 'Every prompt you type', () => send({ op: 'every', on: true })],
+    [(flow.everyPrompt === false ? '' : '✓ ') + 'On send (Enter here)', () => send({ op: 'every', on: false })],
+    [(flow.everyPrompt !== false ? '✓ ' : '') + 'Every prompt you type', () => send({ op: 'every', on: true })],
   ], el('every'))
 })
 // ------------------------------------------------------- files for the run
@@ -4834,9 +4834,23 @@ function convoSay() {
   if (!text && !panelTray.count()) return
   const files = panelTray.take()
   if (files === null) return
-  send({ op: 'say', session: S && S.viewing, text, files, to: cvTo.kind === 'claude' ? {} : { name: cvTo.name, type: cvTo.type || '', agentId: cvTo.agentId || '' } })
+  const chat = S && S.viewing
   el('cvTask').value = ''
   el('cvTask').style.height = 'auto'
+  // agy-inject: a chat message goes to the agent verbatim (no workflow wrapper).
+  // Only the workflow "Run" button asks for the prompt (see run()).
+  if (!files.length && chat) {
+    fetch('/api/agy', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-flow-token': token },
+      body: JSON.stringify({ chat, text, workflow: false }),
+    })
+      .then(r => r.json())
+      .then(j => { if (!(j && j.ok)) send({ op: 'say', session: chat, text, files, to: cvTo.kind === 'claude' ? {} : { name: cvTo.name, type: cvTo.type || '', agentId: cvTo.agentId || '' } }) })
+      .catch(() => send({ op: 'say', session: chat, text, files, to: cvTo.kind === 'claude' ? {} : { name: cvTo.name, type: cvTo.type || '', agentId: cvTo.agentId || '' } }))
+    return
+  }
+  send({ op: 'say', session: S && S.viewing, text, files, to: cvTo.kind === 'claude' ? {} : { name: cvTo.name, type: cvTo.type || '', agentId: cvTo.agentId || '' } })
 }
 el('cvSend').addEventListener('click', convoSay)
 el('cvTask').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); convoSay() } })
@@ -5041,12 +5055,33 @@ function run() {
   const files = takeFiles()
   if (!files) return
   const t = targets()
-  send(t.length ? { op: 'run', task, files, targets: t } : { op: 'run', task, files })
-  el('task').value = ''
-  el('task').style.height = 'auto'
   const targetId = (t[0] && t[0].id) || (S && S.viewing) || ''
   const sess = ((S && S.sessions) || []).find(x => x.id === targetId)
-  toast('Sent to ' + (sess ? chatName(sess) : 'agent'))
+  const label = sess ? chatName(sess) : 'agent'
+  el('task').value = ''
+  el('task').style.height = 'auto'
+  // agy-inject: hand the prompt straight to the Antigravity conversation (the
+  // server forwards it to 127.0.0.1:9334). Attachments still go through the queue.
+  if (!files.length && targetId) {
+    fetch('/api/agy', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-flow-token': token },
+      body: JSON.stringify({ chat: targetId, text: task }),
+    })
+      .then(r => r.json())
+      .then(j => {
+        if (j && j.ok) { toast('Delivered to ' + label); return }
+        send(t.length ? { op: 'run', task, files, targets: t } : { op: 'run', task, files })
+        toast('Queued for ' + label)
+      })
+      .catch(() => {
+        send(t.length ? { op: 'run', task, files, targets: t } : { op: 'run', task, files })
+        toast('Queued for ' + label)
+      })
+  } else {
+    send(t.length ? { op: 'run', task, files, targets: t } : { op: 'run', task, files })
+    toast('Sent to ' + label)
+  }
   if (isExternalSession(targetId) && !convoOn) openConvo()
 }
 

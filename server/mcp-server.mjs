@@ -9,7 +9,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 
 process.removeAllListeners('warning')
 const { normalizeFlow, ordered, preloadSkillsOn, runnerOf, stepNumbers, teamOf } = await import('../hooks/flow.ts')
@@ -511,6 +511,19 @@ const TOOLS = [
     },
   },
   {
+    name: 'flow_release',
+    description: 'Release the agy-inject toolkit: runs its gated pipeline (install --check, ship --check), optionally bumps the version, packs dist/agy-inject-<version>.zip, writes SHA256SUMS + RELEASE notes, and (optionally) commits and tags. Use this when the user says "release it". Returns the pipeline output; a gate failure aborts before packing.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        bump: { type: 'string', enum: ['patch', 'minor', 'major'], description: 'Bump the version first; omit to release the current version.' },
+        commit: { type: 'boolean', description: 'Also git commit + tag (only when the toolkit lives in a git repo).' },
+        dryRun: { type: 'boolean', description: 'Run the gates only, pack nothing.' },
+        dir: { type: 'string', description: 'agy-inject folder; defaults to C:\\Users\\User\\Downloads\\nothing\\agy-inject.' },
+      },
+    },
+  },
+  {
     name: 'flow_runners',
     description: 'Detect which local coding agents (claude, antigravity, codex, opencode, dsh, cursor, zcode) are installed and ready on this machine.',
     inputSchema: { type: 'object', properties: {} },
@@ -754,6 +767,31 @@ async function handleRequest(msg) {
       await sendOp({ op: 'progress', from: chat, step, status, note, external: true }, chat)
       return respond(id, {
         content: [{ type: 'text', text: step ? `Reported step [${step}] ${status}${note ? `: ${note}` : ''}.` : `Reported workflow ${status}${note ? `: ${note}` : ''}.` }],
+      })
+    }
+
+    if (name === 'flow_release') {
+      // Release the agy-inject toolkit through its own gated pipeline.
+      const dir = typeof args.dir === 'string' && args.dir.trim()
+        ? args.dir.trim()
+        : (process.env.AGY_INJECT_DIR || 'C:\\Users\\User\\Downloads\\nothing\\agy-inject')
+      const script = join(dir, 'bin', 'release.mjs')
+      if (!existsSync(script)) {
+        return respond(id, { isError: true, content: [{ type: 'text', text: `no release pipeline at ${script}` }] })
+      }
+      const flags = []
+      if (args.bump) flags.push('--bump', String(args.bump))
+      if (args.commit === true) flags.push('--commit')
+      if (args.dryRun === true) flags.push('--dry-run')
+      const res = spawnSync(process.execPath, [script, ...flags], {
+        cwd: dir, encoding: 'utf8', windowsHide: true, timeout: 600000,
+      })
+      const out = `${res.stdout ?? ''}${res.stderr ?? ''}`.trim()
+      const ok = res.status === 0
+      return respond(id, {
+        isError: !ok,
+        content: [{ type: 'text', text: (ok ? 'RELEASED\n\n' : `release failed (exit ${res.status})\n\n`) + out.slice(-4000) }],
+        structuredContent: { ok, exitCode: res.status, output: out.slice(-8000), dir },
       })
     }
 

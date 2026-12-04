@@ -129,3 +129,26 @@ run-agent codex --prompt "Review git diff for edge cases" --read-only
 
 - In Claude Code, report step progress with the `flow_step` MCP tool; in other local agents (Antigravity, Codex, OpenCode, dsh, Cursor, ZCode), use the `agent-flow` MCP server's `flow_step` tool or `af.mjs step ...`.
 - Run `arrange` after reshaping the chart so steps read cleanly left to right.
+
+## Releasing the agy-inject toolkit
+
+When the user says "release it" (or "ship it"), the toolkit that patches Antigravity
+is released through its own gated pipeline — do not pack or publish by hand:
+
+```bash
+node cli/af.mjs release                  # gates -> pack -> SHA256SUMS -> RELEASE notes
+node cli/af.mjs release --dry-run        # gates only
+node cli/af.mjs release --bump patch     # bump version first (patch|minor|major)
+node cli/af.mjs release --commit         # also git commit + tag, in a repo
+```
+
+What the gate means: `install.mjs --check` and `bin/ship.mjs --check` must both
+pass (asar patched for the installed Antigravity version, baseline kept,
+scheduled guard ready, CDP/control plane/bridge alive, renderer hooks reachable,
+Agent Flow dock wired). If a gate fails the pipeline aborts before packing —
+fix the cause, never skip the gate.
+
+Artifacts land in `agy-inject/dist/`: `agy-inject-<version>.zip`,
+`SHA256SUMS`, `RELEASE-<version>.md`. Report the version, size and sha256 back
+to the user. Publishing to npm/GitHub is a separate, credentialed step — hand
+those commands to the user instead of guessing credentials.

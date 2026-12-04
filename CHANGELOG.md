@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.2] - 2026-12-04
+
+- Update server.rs, agent-flow-server.exe, editor.html, mcp-server.mjs, standalone.mjs, agy-hook.mjs, flow.ts, register.tsx, af.mjs, run-local.mjs, and GUIDE.md.
+
 ## [0.1.1] - 2026-12-03
 
 - Add native Antigravity lifecycle hooks (`hooks/agy-hook.mjs`, installed into `~/.gemini/config/hooks.json` by `cli/setup.mjs`) for `SessionStart`, `PreInvocation`, and `Stop` — auto-registering live Antigravity conversations in `agent-flow.exe`, injecting **On send** workflows + Auto-mode rules directly into the open Antigravity chat, claiming `/agent-flow`, and delivering queued mid-turn follow-ups without spawning separate headless runs.

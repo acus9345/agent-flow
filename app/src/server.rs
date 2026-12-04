@@ -558,7 +558,7 @@ impl Server {
                     std::process::exit(0);
                 });
             }
-            ("POST", path @ ("/api/hello" | "/api/deliver" | "/api/progress" | "/api/op" | "/api/state")) => {
+            ("POST", path @ ("/api/hello" | "/api/deliver" | "/api/progress" | "/api/op" | "/api/state" | "/api/agy")) => {
                 if !self.token_ok(header_token) {
                     return send(&mut stream, 401, b"bad token", plain);
                 }
@@ -659,6 +659,13 @@ impl Server {
                     "note": text(body.get("note"), 500),
                 }}));
                 send(stream, 204, b"", plain);
+            }
+            "/api/agy" => {
+                let chat = text(body.get("chat"), 200);
+                let msg = text(body.get("text"), 12_000);
+                let workflow = body.get("workflow").and_then(Value::as_bool).unwrap_or(false);
+                let ok = !chat.is_empty() && !msg.trim().is_empty() && forward_to_agent(&chat, msg.trim(), workflow);
+                return send_json(stream, &json!({ "ok": ok }));
             }
             "/api/op" => {
                 if let Some(op_obj) = body.get("op").and_then(Value::as_object) {
@@ -821,4 +828,43 @@ fn main() {
         let server = server.clone();
         thread::spawn(move || server.handle(stream, port));
     }
+}
+
+/// agy-inject: hand a dock submission straight to the Antigravity conversation
+/// (loopback HTTP, no browser CORS involved). Returns false when the bridge is
+/// not installed or not running, so the caller can fall back to the queue.
+fn forward_to_agent(chat: &str, text: &str, workflow: bool) -> bool {
+    use std::io::{Read, Write};
+    use std::net::{TcpStream, ToSocketAddrs};
+    use std::time::Duration;
+
+    let safe_chat: String = chat.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    if safe_chat.is_empty() {
+        return false;
+    }
+    let payload = serde_json::json!({ "prompt": text, "workflow": workflow }).to_string();
+    let req = format!(
+        "POST /session/{}/prompt HTTP/1.1\r\nHost: 127.0.0.1:9334\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        safe_chat,
+        payload.len(),
+        payload
+    );
+    let addr = match ("127.0.0.1", 9334u16).to_socket_addrs() {
+        Ok(mut it) => match it.next() {
+            Some(a) => a,
+            None => return false,
+        },
+        Err(_) => return false,
+    };
+    let mut stream = match TcpStream::connect_timeout(&addr, Duration::from_millis(600)) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = String::new();
+    let _ = stream.read_to_string(&mut buf);
+    buf.starts_with("HTTP/1.1 200") || buf.starts_with("HTTP/1.0 200")
 }

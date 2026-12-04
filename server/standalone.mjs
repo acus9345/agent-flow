@@ -201,6 +201,34 @@ function buildStandaloneRunPrompt(flow, chatId, task, from = '') {
   return `Task:\n${task}\n\nWorkflow (chat ${chatId}):\n${lines.length ? lines.join('\n') : '(No steps yet.)'}${resume}${autoBlock}`
 }
 
+/**
+ * Deliver a dock submission straight into the live Antigravity conversation via
+ * agy-inject (http://127.0.0.1:9334), so "type here → it runs now" instead of
+ * "queued until the agent's next turn". Returns true when the bridge accepted
+ * it; false (silently) when the bridge is not installed or unreachable, in
+ * which case callers fall back to the queue/direct path.
+ */
+const AGY_BRIDGE = process.env.AGY_BRIDGE_URL || 'http://127.0.0.1:9334'
+async function deliverViaBridge(chatId, text) {
+  if (!chatId || !text) return false
+  if (process.env.AGY_DISABLE_BRIDGE === '1') return false
+  try {
+    const health = await fetch(`${AGY_BRIDGE}/health`, { signal: AbortSignal.timeout(800) })
+    if (!health.ok) return false
+    const res = await fetch(`${AGY_BRIDGE}/session/${encodeURIComponent(chatId)}/prompt`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: text }),
+      signal: AbortSignal.timeout(15000),
+    })
+    if (!res.ok) return false
+    const body = await res.json().catch(() => ({}))
+    return body?.ok !== false
+  } catch {
+    return false
+  }
+}
+
 function runDirectFallback(chatId, item) {
   const ready = detectLocalAgents().find(a => a.headless && ['antigravity', 'claude', 'codex'].includes(a.id)) || detectLocalAgents().find(a => a.headless)
   if (!ready) {
@@ -333,7 +361,7 @@ function broadcast() {
   }
 }
 
-function handleOp(raw, rev) {
+async function handleOp(raw, rev) {
   appliedRev = Math.max(appliedRev, Number(rev) || 0)
   if (!raw || typeof raw !== 'object') return
   if (raw.op === 'progress') {
@@ -407,6 +435,13 @@ function handleOp(raw, rev) {
       const item = { task: typed, text, model: t.model, effort: t.effort, from, plain: false }
       appendExtMsg(t.id, 'user', typed)
       runs.set(t.id, { ...emptyRun(), task: typed, isActive: true, from, note: 'Queued: delivering to agent…' })
+      // Immediate delivery through agy-inject (a real turn in the Antigravity
+      // conversation) instead of waiting for the next drain.
+      if (await deliverViaBridge(t.id, text)) {
+        runs.set(t.id, { ...(runs.get(t.id) ?? emptyRun()), task: typed, isActive: true, from, note: 'Delivered through agy-inject' })
+        broadcast()
+        continue
+      }
       if (liveSessions.has(t.id)) {
         const q = inbox.get(t.id) ?? []
         q.push(item)
@@ -425,6 +460,11 @@ function handleOp(raw, rev) {
     const item = { task: typed, text: typed, model: '', effort: '', from: '', plain: true }
     appendExtMsg(chat, 'user', typed)
     runs.set(chat, { ...(runs.get(chat) ?? emptyRun()), task: typed, isActive: true, note: 'Queued: delivering to agent…' })
+    if (await deliverViaBridge(chat, typed)) {
+      runs.set(chat, { ...(runs.get(chat) ?? emptyRun()), task: typed, isActive: true, note: 'Delivered through agy-inject' })
+      broadcast()
+      return
+    }
     if (liveSessions.has(chat)) {
       const q = inbox.get(chat) ?? []
       q.push(item)
@@ -585,7 +625,11 @@ const server = createServer((req, res) => {
     req.on('end', () => {
       try {
         const parsed = JSON.parse(body || '{}')
-        handleOp(parsed.op, parsed.rev)
+        // handleOp may await the agy-inject bridge (dock submit → live turn);
+        // acknowledge right away and let delivery finish in the background.
+        Promise.resolve(handleOp(parsed.op, parsed.rev)).catch(err => {
+          console.error('[agent-flow] op failed:', err instanceof Error ? err.message : err)
+        })
         res.writeHead(204)
         res.end()
       } catch (err) {
