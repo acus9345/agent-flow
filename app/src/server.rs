@@ -408,19 +408,24 @@ fn open_uri(uri: &str) -> bool {
 fn is_app_running(kind: &str) -> bool {
     #[cfg(windows)]
     {
-        let image = match kind {
-            "antigravity" => "Antigravity.exe",
-            "codex" => "Codex.exe",
-            "cursor" => "Cursor.exe",
-            "vscode" => "Code.exe",
-            _ => "claude.exe",
+        let images: &[&str] = match kind {
+            "antigravity" => &["Antigravity.exe"],
+            "codex" => &["Codex.exe"],
+            "cursor" => &["Cursor.exe"],
+            "vscode" => &["Code.exe"],
+            "dsh" => &["DeepSeek Harness.exe", "dsh.exe"],
+            _ => &["claude.exe"],
         };
-        let mut cmd = Command::new("tasklist");
-        cmd.args(["/FI", &format!("IMAGENAME eq {image}"), "/NH"])
-            .creation_flags(0x08000000);
-        if let Ok(out) = cmd.output() {
-            let s = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
-            return s.contains(&image.to_ascii_lowercase());
+        for image in images {
+            let mut cmd = Command::new("tasklist");
+            cmd.args(["/FI", &format!("IMAGENAME eq {image}"), "/NH"])
+                .creation_flags(0x08000000);
+            if let Ok(out) = cmd.output() {
+                let s = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+                if s.contains(&image.to_ascii_lowercase()) {
+                    return true;
+                }
+            }
         }
         return false;
     }
@@ -453,8 +458,19 @@ fn open_desktop_app(kind: &str, session_id: &str, desktop_session_id: &str, cwd:
         };
         return open_uri(&uri);
     }
+    if kind == "dsh" {
+        let clean = session_id.strip_prefix("deepseek:").unwrap_or(session_id);
+        let uri = if !clean.is_empty() {
+            format!("dsh://open?session={clean}")
+        } else {
+            "dsh://".to_string()
+        };
+        return open_uri(&uri);
+    }
     if kind == "cursor" {
-        let uri = if !cwd.is_empty() {
+        let uri = if session_id.starts_with("bc-") {
+            format!("cursor://anysphere.cursor-deeplink/agent?id={session_id}")
+        } else if !cwd.is_empty() {
             format!("cursor://file/{}", cwd.replace('\\', "/"))
         } else {
             "cursor://".to_string()
@@ -1145,6 +1161,8 @@ impl Server {
                                 "antigravity"
                             } else if client == "codex" {
                                 "codex"
+                            } else if client == "dsh" || client == "deepseek" || chat.starts_with("deepseek:") || chat.starts_with("session-") {
+                                "dsh"
                             } else if client == "cursor" {
                                 "cursor"
                             } else if client == "claude-vscode" || client == "vscode" {

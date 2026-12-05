@@ -309,16 +309,21 @@ function openUri(uri) {
 function isAppRunning(kind) {
   try {
     if (process.platform === 'win32') {
-      const image = kind === 'antigravity' ? 'Antigravity.exe'
-        : kind === 'codex' ? 'Codex.exe'
-        : kind === 'cursor' ? 'Cursor.exe'
-        : kind === 'vscode' ? 'Code.exe'
-        : 'claude.exe'
-      const out = execFileSync('tasklist', ['/FI', `IMAGENAME eq ${image}`, '/NH'], { encoding: 'utf8', windowsHide: true })
-      return out.toLowerCase().includes(image.toLowerCase())
+      const images = kind === 'antigravity' ? ['Antigravity.exe']
+        : kind === 'codex' ? ['Codex.exe']
+        : kind === 'dsh' ? ['DeepSeek Harness.exe', 'dsh.exe']
+        : kind === 'cursor' ? ['Cursor.exe']
+        : kind === 'vscode' ? ['Code.exe']
+        : ['claude.exe']
+      for (const image of images) {
+        const out = execFileSync('tasklist', ['/FI', `IMAGENAME eq ${image}`, '/NH'], { encoding: 'utf8', windowsHide: true })
+        if (out.toLowerCase().includes(image.toLowerCase())) return true
+      }
+      return false
     }
     const name = kind === 'antigravity' ? 'Antigravity'
       : kind === 'codex' ? 'Codex'
+      : kind === 'dsh' ? 'DeepSeek Harness'
       : kind === 'cursor' ? 'Cursor'
       : kind === 'vscode' ? 'Code'
       : 'Claude'
@@ -332,7 +337,16 @@ function isAppRunning(kind) {
 function openDesktopApp(kind, opts = {}) {
   if (kind === 'antigravity') return openUri('antigravity://')
   if (kind === 'codex') return openUri(opts.sessionId ? `codex://threads/${encodeURIComponent(opts.sessionId)}` : 'codex://')
-  if (kind === 'cursor') return openUri(opts.cwd ? `cursor://file/${encodeURI(opts.cwd.replace(/\\/g, '/'))}` : 'cursor://')
+  if (kind === 'dsh') {
+    const clean = String(opts.sessionId || '').replace(/^deepseek:/, '')
+    return openUri(clean ? `dsh://open?session=${encodeURIComponent(clean)}` : 'dsh://')
+  }
+  if (kind === 'cursor') {
+    if (typeof opts.sessionId === 'string' && opts.sessionId.startsWith('bc-')) {
+      return openUri(`cursor://anysphere.cursor-deeplink/agent?id=${encodeURIComponent(opts.sessionId)}`)
+    }
+    return openUri(opts.cwd ? `cursor://file/${encodeURI(opts.cwd.replace(/\\/g, '/'))}` : 'cursor://')
+  }
   if (kind === 'vscode') return openUri(opts.cwd ? `vscode://file/${encodeURI(opts.cwd.replace(/\\/g, '/'))}` : 'vscode://')
   const desktopId = typeof opts.desktopSessionId === 'string' && opts.desktopSessionId ? opts.desktopSessionId : ''
   return openUri(desktopId ? `claude://claude.ai/epitaxy/${encodeURIComponent(desktopId)}` : 'claude://')
@@ -582,6 +596,7 @@ async function handleOp(raw, rev) {
     const client = (typeof raw.client === 'string' && raw.client) || saved.client || ''
     const kind = isAgy ? 'antigravity'
       : client === 'codex' ? 'codex'
+      : (client === 'dsh' || client === 'deepseek' || id.startsWith('deepseek:') || id.startsWith('session-')) ? 'dsh'
       : client === 'cursor' ? 'cursor'
       : (client === 'claude-vscode' || client === 'vscode') ? 'vscode'
       : 'claude'
