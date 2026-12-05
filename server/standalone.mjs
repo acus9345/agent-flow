@@ -306,6 +306,51 @@ function openUri(uri) {
   }
 }
 
+function focusOrOpenDesktopApp(kind) {
+  if (process.platform === 'win32') {
+    const procName = kind === 'antigravity' ? 'Antigravity' : 'Claude'
+    const fallbackUri = kind === 'antigravity' ? 'antigravity://' : 'claude://'
+    const ps = [
+      'Add-Type -TypeDefinition @"',
+      'using System; using System.Runtime.InteropServices;',
+      'public class AfFocus {',
+      '  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);',
+      '  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);',
+      '}',
+      '"@',
+      `$p = Get-Process -Name '${procName}' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1`,
+      'if ($p) {',
+      '  [AfFocus]::ShowWindow($p.MainWindowHandle, 9) | Out-Null',
+      '  [AfFocus]::SetForegroundWindow($p.MainWindowHandle) | Out-Null',
+      '} else {',
+      `  Start-Process '${fallbackUri}'`,
+      '}',
+    ].join('\n')
+    try {
+      const child = spawn('pwsh', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', ps], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      })
+      child.unref()
+      return true
+    } catch {
+      return openUri(fallbackUri)
+    }
+  }
+  if (process.platform === 'darwin') {
+    const app = kind === 'antigravity' ? 'Antigravity' : 'Claude'
+    try {
+      const child = spawn('open', ['-a', app], { detached: true, stdio: 'ignore' })
+      child.unref()
+      return true
+    } catch {
+      return openUri(kind === 'antigravity' ? 'antigravity://' : 'claude://')
+    }
+  }
+  return openUri(kind === 'antigravity' ? 'antigravity://' : 'claude://')
+}
+
 function findClaudeDesktopSession(cliSessionId) {
   if (!cliSessionId) return null
   const roots = []
@@ -543,14 +588,9 @@ async function handleOp(raw, rev) {
     if (raw.isCli === true) return
     const id = raw.session.trim()
     const saved = (store.savedChats && store.savedChats[id]) || (store.agySessions && store.agySessions[id]) || {}
+    if (saved.isCli === true) return
     const isAgy = raw.hookControlled === true || raw.client === 'antigravity' || saved.hookControlled === true || existsSync(join(HOME, '.gemini', 'antigravity', 'brain', id))
-    if (isAgy) {
-      openUri('antigravity://')
-      return
-    }
-    const desktop = findClaudeDesktopSession(id)
-    const desktopId = (typeof raw.desktopSessionId === 'string' && raw.desktopSessionId) || saved.desktopSessionId || desktop?.desktopSessionId || ''
-    openUri(desktopId ? `claude://claude.ai/code/${encodeURIComponent(desktopId)}` : 'claude://claude.ai/code')
+    focusOrOpenDesktopApp(isAgy ? 'antigravity' : 'claude')
     return
   }
   if (raw.op === 'delete-chat' && typeof raw.session === 'string' && raw.session) {

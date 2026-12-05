@@ -3839,11 +3839,15 @@ function renderChats() {
     list.appendChild(b)
   }
 }
+let lastOpenSession = { id: '', at: 0 }
 function viewChat(s) {
   const id = typeof s === 'string' ? s : s.id
   if (!id) return
   if (!S || S.viewing !== id) send({ op: 'view', session: id })
   if (typeof s === 'object' && s && s.offline && !s.isCli) {
+    const now = Date.now()
+    if (lastOpenSession.id === id && now - lastOpenSession.at < 1500) return
+    lastOpenSession = { id, at: now }
     send({
       op: 'open-session',
       session: id,

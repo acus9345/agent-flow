@@ -405,6 +405,36 @@ fn open_uri(uri: &str) -> bool {
     }
 }
 
+fn focus_or_open_desktop_app(kind: &str) -> bool {
+    let fallback_uri = if kind == "antigravity" { "antigravity://" } else { "claude://" };
+    #[cfg(windows)]
+    {
+        let proc_name = if kind == "antigravity" { "Antigravity" } else { "Claude" };
+        let ps = format!(
+            "Add-Type -TypeDefinition @\"\nusing System; using System.Runtime.InteropServices;\npublic class AfFocus {{\n  [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr h, int n);\n  [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr h);\n}}\n\"@\n$p = Get-Process -Name '{proc_name}' -ErrorAction SilentlyContinue | Where-Object {{ $_.MainWindowHandle -ne 0 }} | Select-Object -First 1\nif ($p) {{\n  [AfFocus]::ShowWindow($p.MainWindowHandle, 9) | Out-Null\n  [AfFocus]::SetForegroundWindow($p.MainWindowHandle) | Out-Null\n}} else {{\n  Start-Process '{fallback_uri}'\n}}"
+        );
+        let mut cmd = Command::new("pwsh");
+        cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+            .creation_flags(0x08000000);
+        if cmd.spawn().is_ok() {
+            return true;
+        }
+        return open_uri(fallback_uri);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let app = if kind == "antigravity" { "Antigravity" } else { "Claude" };
+        if Command::new("open").args(["-a", app]).spawn().is_ok() {
+            return true;
+        }
+        return open_uri(fallback_uri);
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        return open_uri(fallback_uri);
+    }
+}
+
 fn scan_claude_desktop_dir(dir: &Path, cli_id: &str, depth: usize) -> Option<(String, String, String)> {
     if depth > 4 || !dir.exists() {
         return None;
@@ -991,30 +1021,7 @@ impl Server {
                                 || op_obj.get("client").and_then(Value::as_str) == Some("antigravity")
                                 || saved.as_ref().and_then(|v| v.get("hookControlled")) == Some(&Value::Bool(true))
                                 || is_agy_chat_id(&chat);
-                            if is_agy {
-                                open_uri("antigravity://");
-                            } else {
-                                let given_desktop = text(op_obj.get("desktopSessionId"), 200);
-                                let saved_desktop = saved
-                                    .as_ref()
-                                    .and_then(|v| v.get("desktopSessionId"))
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_string();
-                                let desktop_id = if !given_desktop.is_empty() {
-                                    given_desktop
-                                } else if !saved_desktop.is_empty() {
-                                    saved_desktop
-                                } else {
-                                    find_claude_desktop_session(&chat).map(|(d, _, _)| d).unwrap_or_default()
-                                };
-                                let uri = if !desktop_id.is_empty() {
-                                    format!("claude://claude.ai/code/{desktop_id}")
-                                } else {
-                                    "claude://claude.ai/code".to_string()
-                                };
-                                open_uri(&uri);
-                            }
+                            focus_or_open_desktop_app(if is_agy { "antigravity" } else { "claude" });
                         }
                         return send(stream, 204, b"", plain);
                     }
