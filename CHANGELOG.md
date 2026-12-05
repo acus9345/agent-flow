@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+## [0.1.4] - 2026-12-05
+
+- Keep **Workflow** as the default mode and **On send** as the default trigger across new chats and reloads.
+- Update README documentation for v0.1.3+ features.
+
 ## [0.1.3] - 2026-12-05
 
 - Persist every session where `/agent-flow` was typed in the **Chats** sidebar so closed or hibernated sessions never disappear until explicitly deleted.
