@@ -635,7 +635,7 @@
     cursor: pointer;
     user-select: none;
     font-variant-numeric: tabular-nums;
-    transition: max-width 400ms var(--ease-out), background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, transform 160ms var(--ease-spring), box-shadow var(--dur-fast) ease;
+    transition: max-width 220ms var(--ease-out) 0ms, background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, transform 160ms var(--ease-spring), box-shadow var(--dur-fast) ease;
   }
   .pill-t {
     display: block;
@@ -649,16 +649,20 @@
     mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
   }
   .pill:hover {
-    max-width: 480px;
     z-index: 30;
     background: #2d2d2d;
     border-color: #525252;
     transform: translate(-50%, -50%) scale(1.04);
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
   }
+  .pill.clip:hover {
+    max-width: var(--full, 360px);
+    transition-delay: 400ms, 0ms, 0ms, 0ms, 0ms;
+  }
   .pill.clip:hover .pill-t {
     -webkit-mask-image: none;
     mask-image: none;
+    transition: -webkit-mask-image 0ms linear 400ms, mask-image 0ms linear 400ms;
   }
   .pill:active { transform: translate(-50%, -50%) scale(0.97); }
   .pill.ask { border-style: dashed; }
@@ -2297,7 +2301,10 @@ function renderWires() {
     pill.appendChild(pillText)
     if (!label.ghost) pill.style.color = label.color
     labels.appendChild(pill)
-    if (pillText.scrollWidth > pillText.clientWidth + 1) pill.classList.add('clip')
+    if (pillText.scrollWidth > pillText.clientWidth + 1) {
+      pill.classList.add('clip')
+      pill.style.setProperty('--full', Math.ceil(pillText.scrollWidth + 24) + 'px')
+    }
     const spot = clearSpot(line, c.mid, pill.offsetWidth, pill.offsetHeight, taken)
     pill.style.left = spot.x + 'px'
     pill.style.top = spot.y + 'px'
