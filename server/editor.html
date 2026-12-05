@@ -1532,7 +1532,7 @@ const ADVISE_WHENS = [
 const INLINE_HEIGHT = 580
 
 let S = null                       // the latest state the mod pushed
-let flow = { nodes: [], edges: [], everyPrompt: false, squads: [] }
+let flow = { nodes: [], edges: [], everyPrompt: true, squads: [] }
 let selected = null
 let multi = new Set()               // cards picked together (right-drag a box, or Shift+click)
 let suppressMenu = false            // a right-drag selection ended: no context menu for it
@@ -1849,7 +1849,7 @@ function animateWires(ms) {
   const running = performance.now() < wiresUntil
   wiresUntil = Math.max(wiresUntil, performance.now() + ms)
   if (running || REDUCED) return
-  const step = () => { renderWires(); if (performance.now() < wiresUntil) requestAnimationFrame(step) }
+  const step = () => { renderWires(true); if (performance.now() < wiresUntil) requestAnimationFrame(step) }
   requestAnimationFrame(step)
 }
 function zoomGlide(factor) {
@@ -2247,7 +2247,19 @@ function wireLabel(w, to, from) {
   return { text: whenShort(w.when), color: whenColor(w.when), ghost: false }
 }
 
-function renderWires() {
+let lastWiresKey = ''
+function renderWires(force = false) {
+  const st = (S && S.run && S.run.statuses) || {}
+  const runs = (S && S.run && S.run.runs) || {}
+  const key = [
+    wireStyle,
+    pop ? `${pop.from}->${pop.to}` : '',
+    S && S.run && S.run.isActive ? '1' : '0',
+    flow.nodes.map(n => { const b = nodeBox(n.id); return `${n.id}:${n.x},${n.y},${b ? b.offsetWidth : 0},${b ? b.offsetHeight : 0},${n.enabled ? 1 : 0},${n.collapsed ? 1 : 0},${st[n.id] || ''},${runs[n.id] || 0}` }).join(';'),
+    flow.edges.map(w => `${w.from}->${w.to}:${w.kind}:${w.when || ''}:${w.max || 0}:${w.whenByAgent ? JSON.stringify(w.whenByAgent) : ''}`).join(';'),
+  ].join('|')
+  if (!force && key === lastWiresKey) return
+  lastWiresKey = key
   const temp = el('temp')
   wires.textContent = ''
   labels.textContent = ''
@@ -2368,11 +2380,11 @@ function renderTop() {
     el('run').classList.toggle('busy', !!run.isActive)
   renderSess()
   const ev = el('every')
-  ev.classList.toggle('on', flow.everyPrompt === true)
-  chipText(ev, flow.everyPrompt === true ? 'Every prompt' : 'On send')
+  ev.classList.toggle('on', flow.everyPrompt !== false)
+  chipText(ev, flow.everyPrompt !== false ? 'Every prompt' : 'On send')
   el('back').disabled = !(S && S.history && S.history.back)
   el('fwd').disabled = !(S && S.history && S.history.forward)
-  ev.title = flow.everyPrompt === true ? 'Runs on every prompt you type' : 'Runs when you press Enter here'
+  ev.title = flow.everyPrompt !== false ? 'Runs on every prompt you type' : 'Runs when you press Enter here'
   chipText(el('mode'), flow.auto ? 'Auto' : 'Workflow')
   el('mode').classList.toggle('on', !!flow.auto)
   if (el('modepop').style.display === 'block' && el('modepop').dataset.for !== 'to') fillMode()
@@ -3754,7 +3766,7 @@ function renderChats() {
   const curSess = ((S && S.sessions) || []).find(x => x.id === v)
   const extHost = isExternalSession(v)
   el('task').placeholder = curSess && curSess.hookControlled
-    ? (flow && flow.everyPrompt === true
+    ? (flow && flow.everyPrompt !== false
         ? 'Type in Antigravity (On send is active) — or queue a mid-turn follow-up here'
         : 'Turn on "On send" and type in Antigravity — or queue a task for the next turn')
     : extHost
@@ -4764,8 +4776,8 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMode() 
 el('every').addEventListener('click', e => {
   e.stopPropagation()
   openMenuAbove([
-    [(flow.everyPrompt ? '' : '✓ ') + 'On send (Enter here)', () => send({ op: 'every', on: false })],
-    [(flow.everyPrompt ? '✓ ' : '') + 'Every prompt you type', () => send({ op: 'every', on: true })],
+    [(flow.everyPrompt === false ? '✓ ' : '') + 'On send (Enter here)', () => send({ op: 'every', on: false })],
+    [(flow.everyPrompt !== false ? '✓ ' : '') + 'Every prompt you type', () => send({ op: 'every', on: true })],
   ], el('every'))
 })
 // ------------------------------------------------------- files for the run
