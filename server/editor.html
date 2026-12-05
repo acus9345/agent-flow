@@ -635,7 +635,7 @@
     cursor: pointer;
     user-select: none;
     font-variant-numeric: tabular-nums;
-    transition: max-width 220ms var(--ease-out) 0ms, background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, transform 160ms var(--ease-spring), box-shadow var(--dur-fast) ease;
+    transition: max-width 220ms var(--ease-out) 0ms, background-color 200ms ease, border-color 200ms ease, box-shadow 200ms ease;
   }
   .pill-t {
     display: block;
@@ -652,12 +652,11 @@
     z-index: 30;
     background: #2d2d2d;
     border-color: #525252;
-    transform: translate(-50%, -50%) scale(1.04);
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
   }
   .pill.clip:hover {
     max-width: var(--full, 360px);
-    transition-delay: 400ms, 0ms, 0ms, 0ms, 0ms;
+    transition-delay: 400ms, 0ms, 0ms, 0ms;
   }
   .pill.clip:hover .pill-t {
     -webkit-mask-image: none;
