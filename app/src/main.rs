@@ -261,42 +261,63 @@ fn save_window(data: &PathBuf, window: &tao::window::Window) {
     let _ = fs::write(data.join("window.json"), json.to_string());
 }
 
-/// The app's icon, drawn here: three linked nodes on a dark disc.
+/// The app's icon, drawn here: three linked nodes on a dark rounded square.
 fn icon() -> Icon {
     const N: usize = 64;
     let mut px = vec![0u8; N * N * 4];
-    let nodes = [(20.0f32, 21.0f32), (44.0, 21.0), (32.0, 44.0)];
+    let nodes = [(0.355f32, 0.375f32), (0.645, 0.375), (0.500, 0.645)];
     let seg = |x: f32, y: f32, a: (f32, f32), b: (f32, f32)| {
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         let t = (((x - a.0) * dx + (y - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
         ((x - a.0 - t * dx).powi(2) + (y - a.1 - t * dy).powi(2)).sqrt()
     };
+    let sd_rbox = |x: f32, y: f32, bx: f32, by: f32, r: f32| {
+        let qx = x.abs() - bx + r;
+        let qy = y.abs() - by + r;
+        qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+    };
+    let ring_r = 0.088f32;
+    let ring_half = 0.032f32;
+    let line_half = 0.028f32;
+    let hole_r = ring_r - ring_half * 0.92;
     for j in 0..N {
         for i in 0..N {
-            let (x, y) = (i as f32 + 0.5, j as f32 + 0.5);
-            let disc = 31.5 - ((x - 32.0).powi(2) + (y - 32.0).powi(2)).sqrt();
-            if disc <= 0.0 {
-                continue;
-            }
-            let mut ink: f32 = 0.0;
-            for (k, a) in nodes.iter().enumerate() {
-                let b = nodes[(k + 1) % 3];
-                ink = ink.max((2.2 - seg(x, y, *a, b)).clamp(0.0, 1.0));
-                let ring = (((x - a.0).powi(2) + (y - a.1).powi(2)).sqrt() - 6.0).abs();
-                ink = ink.max((2.4 - ring).clamp(0.0, 1.0));
-            }
-            // The nodes' insides stay dark: only their rings are drawn.
-            for a in nodes {
-                if ((x - a.0).powi(2) + (y - a.1).powi(2)).sqrt() < 4.6 {
-                    ink = 0.0;
+            let (mut rs, mut gs, mut bs, mut as_) = (0u32, 0u32, 0u32, 0u32);
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let u = (i as f32 + (sx as f32 + 0.5) / 4.0) / N as f32;
+                    let v = (j as f32 + (sy as f32 + 0.5) / 4.0) / N as f32;
+                    let d = sd_rbox(u - 0.5, v - 0.5, 0.465, 0.465, 0.195);
+                    if d > 0.0 {
+                        continue;
+                    }
+                    let (bg_r, bg_g, bg_b) = if d > -0.022 { (72, 72, 75) } else { (56, 56, 58) };
+                    let in_hole = nodes.iter().any(|a| (u - a.0).hypot(v - a.1) < hole_r);
+                    let mut ink = false;
+                    if !in_hole {
+                        for (k, a) in nodes.iter().enumerate() {
+                            let b = nodes[(k + 1) % 3];
+                            if seg(u, v, *a, b) <= line_half || ((u - a.0).hypot(v - a.1) - ring_r).abs() <= ring_half {
+                                ink = true;
+                                break;
+                            }
+                        }
+                    }
+                    let (cr, cg, cb) = if ink { (245, 245, 243) } else { (bg_r, bg_g, bg_b) };
+                    rs += cr;
+                    gs += cg;
+                    bs += cb;
+                    as_ += 255;
                 }
             }
-            let mix = |bg: u8, fg: u8| (bg as f32 + (fg as f32 - bg as f32) * ink) as u8;
             let o = (j * N + i) * 4;
-            px[o] = mix(28, 236);
-            px[o + 1] = mix(28, 236);
-            px[o + 2] = mix(30, 232);
-            px[o + 3] = (disc.min(1.0) * 255.0) as u8;
+            if as_ > 0 {
+                let hits = as_ / 255;
+                px[o] = (rs / hits) as u8;
+                px[o + 1] = (gs / hits) as u8;
+                px[o + 2] = (bs / hits) as u8;
+                px[o + 3] = (as_ / 16) as u8;
+            }
         }
     }
     Icon::from_rgba(px, N as u32, N as u32).expect("icon")
