@@ -293,6 +293,137 @@ function fillOf(n) {
   return map[n.kind] || '#5b6b7f'
 }
 
+function openUri(uri) {
+  if (!uri) return false
+  try {
+    const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd.exe' : 'xdg-open'
+    const args = process.platform === 'win32' ? ['/c', 'start', '', uri] : [uri]
+    const child = spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true })
+    child.unref()
+    return true
+  } catch {
+    return false
+  }
+}
+
+function findClaudeDesktopSession(cliSessionId) {
+  if (!cliSessionId) return null
+  const roots = []
+  if (process.platform === 'win32') {
+    const localApp = process.env.LOCALAPPDATA || join(HOME, 'AppData', 'Local')
+    const claudeData = join(localApp, 'Claude-Data')
+    if (existsSync(claudeData)) {
+      try {
+        for (const ent of readdirSync(claudeData, { withFileTypes: true })) {
+          if (ent.isDirectory()) roots.push(join(claudeData, ent.name, 'claude-code-sessions'))
+        }
+      } catch {}
+    }
+    if (process.env.APPDATA) roots.push(join(process.env.APPDATA, 'Claude', 'claude-code-sessions'))
+  } else if (process.platform === 'darwin') {
+    roots.push(join(HOME, 'Library', 'Application Support', 'Claude', 'claude-code-sessions'))
+  } else {
+    roots.push(join(HOME, '.config', 'Claude', 'claude-code-sessions'))
+  }
+  const scan = (dir, depth = 0) => {
+    if (depth > 4 || !existsSync(dir)) return null
+    let entries = []
+    try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return null }
+    for (const ent of entries) {
+      const p = join(dir, ent.name)
+      if (ent.isDirectory()) {
+        const hit = scan(p, depth + 1)
+        if (hit) return hit
+      } else if (ent.name.endsWith('.json')) {
+        try {
+          const raw = readFileSync(p, 'utf8')
+          if (!raw.includes(cliSessionId)) continue
+          const obj = JSON.parse(raw)
+          if (obj && obj.cliSessionId === cliSessionId) {
+            return {
+              desktopSessionId: typeof obj.sessionId === 'string' ? obj.sessionId : '',
+              title: typeof obj.title === 'string' ? obj.title : '',
+              cwd: typeof obj.cwd === 'string' ? obj.cwd : '',
+            }
+          }
+        } catch {}
+      }
+    }
+    return null
+  }
+  for (const r of roots) {
+    const hit = scan(r)
+    if (hit) return hit
+  }
+  return null
+}
+
+function findClaudeTranscriptMeta(chatId) {
+  const projDir = join(process.env.CLAUDE_CONFIG_DIR || join(HOME, '.claude'), 'projects')
+  if (!existsSync(projDir)) return null
+  try {
+    for (const ent of readdirSync(projDir, { withFileTypes: true })) {
+      if (!ent.isDirectory()) continue
+      const p = join(projDir, ent.name, `${chatId}.jsonl`)
+      if (!existsSync(p)) continue
+      const fd = openSync(p, 'r')
+      const buf = Buffer.alloc(16_384)
+      let n = 0
+      try { n = readSync(fd, buf, 0, buf.length, 0) } finally { closeSync(fd) }
+      const lines = buf.toString('utf8', 0, n).split(/\r?\n/)
+      let entrypoint = ''
+      let cwd = ''
+      for (const l of lines) {
+        if (!l.trim()) continue
+        try {
+          const o = JSON.parse(l)
+          if (!entrypoint && typeof o.entrypoint === 'string') entrypoint = o.entrypoint.toLowerCase()
+          if (!cwd && typeof o.cwd === 'string') cwd = o.cwd
+          if (entrypoint && cwd) break
+        } catch {}
+      }
+      return { entrypoint, cwd, transcriptPath: p }
+    }
+  } catch {}
+  return null
+}
+
+const chatMetaCache = new Map()
+function enrichSavedChat(id, base, claimedAt) {
+  const prev = base && typeof base === 'object' ? { ...base } : { id }
+  prev.id = id
+  prev.claimed = Math.max(Number(prev.claimed) || 0, Number(claimedAt) || 0)
+  const agyDir = join(HOME, '.gemini', 'antigravity', 'brain', id)
+  if (prev.hookControlled || prev.client === 'antigravity' || existsSync(agyDir)) {
+    prev.hookControlled = true
+    prev.client = 'antigravity'
+    prev.isCli = false
+    return prev
+  }
+  let cached = chatMetaCache.get(id)
+  if (cached === undefined) {
+    const desktop = findClaudeDesktopSession(id)
+    const tr = findClaudeTranscriptMeta(id)
+    cached = { desktop, tr }
+    chatMetaCache.set(id, cached)
+  }
+  if (cached.desktop) {
+    if (!prev.desktopSessionId && cached.desktop.desktopSessionId) prev.desktopSessionId = cached.desktop.desktopSessionId
+    if (!prev.label && cached.desktop.title) prev.label = cached.desktop.title
+    if (!prev.cwd && cached.desktop.cwd) prev.cwd = cached.desktop.cwd
+    if (prev.isCli === undefined) prev.isCli = false
+    if (!prev.client) prev.client = 'claude-desktop'
+  }
+  if (cached.tr) {
+    if (!prev.cwd && cached.tr.cwd) prev.cwd = cached.tr.cwd
+    if (!prev.transcriptPath && cached.tr.transcriptPath) prev.transcriptPath = cached.tr.transcriptPath
+    if (prev.isCli === undefined && cached.tr.entrypoint) prev.isCli = cached.tr.entrypoint === 'cli'
+    if (!prev.client && cached.tr.entrypoint) prev.client = cached.tr.entrypoint
+  }
+  if (prev.isCli === undefined) prev.isCli = false
+  return prev
+}
+
 function buildState() {
   const flow = loadFlow(viewing)
   const number = stepNumbers(flow)
@@ -307,7 +438,21 @@ function buildState() {
     if (now - s.seen > 120_000) { liveSessions.delete(id); continue }
     sessions.push(s)
   }
-  if (!sessions.length) {
+  const savedChats = {}
+  const storedSaved = store.savedChats && typeof store.savedChats === 'object' ? store.savedChats : {}
+  const storedAgy = store.agySessions && typeof store.agySessions === 'object' ? store.agySessions : {}
+  for (const [id, at] of Object.entries(chats)) {
+    if (typeof at !== 'number' || at <= 0) continue
+    const base = storedSaved[id] || storedAgy[id] || { id }
+    savedChats[id] = enrichSavedChat(id, base, at)
+  }
+  for (const [id, meta] of Object.entries(storedSaved)) {
+    if (!meta || typeof meta !== 'object') continue
+    if (!savedChats[id] && Number(meta.claimed) > 0) {
+      savedChats[id] = enrichSavedChat(id, meta, Number(meta.claimed))
+    }
+  }
+  if (!sessions.length && !Object.keys(savedChats).length) {
     sessions.push({
       id: viewing,
       label: viewing === 'local' ? 'Local session' : viewing.replace(/^antigravity-/, 'Antigravity · '),
@@ -320,6 +465,7 @@ function buildState() {
     viewing,
     host: viewing,
     chats,
+    savedChats,
     sessions,
     removedChats: [],
     convo: openConvoChat
@@ -393,9 +539,24 @@ async function handleOp(raw, rev) {
     broadcast()
     return
   }
+  if (raw.op === 'open-session' && typeof raw.session === 'string' && raw.session) {
+    if (raw.isCli === true) return
+    const id = raw.session.trim()
+    const saved = (store.savedChats && store.savedChats[id]) || (store.agySessions && store.agySessions[id]) || {}
+    const isAgy = raw.hookControlled === true || raw.client === 'antigravity' || saved.hookControlled === true || existsSync(join(HOME, '.gemini', 'antigravity', 'brain', id))
+    if (isAgy) {
+      openUri('antigravity://')
+      return
+    }
+    const desktop = findClaudeDesktopSession(id)
+    const desktopId = (typeof raw.desktopSessionId === 'string' && raw.desktopSessionId) || saved.desktopSessionId || desktop?.desktopSessionId || ''
+    openUri(desktopId ? `claude://claude.ai/code/${encodeURIComponent(desktopId)}` : 'claude://claude.ai/code')
+    return
+  }
   if (raw.op === 'delete-chat' && typeof raw.session === 'string' && raw.session) {
     store = readStore()
     if (store.chats && typeof store.chats === 'object') delete store.chats[raw.session]
+    if (store.savedChats && typeof store.savedChats === 'object') delete store.savedChats[raw.session]
     if (store.mcpSessions && typeof store.mcpSessions === 'object') delete store.mcpSessions[raw.session]
     if (store.agySessions && typeof store.agySessions === 'object') delete store.agySessions[raw.session]
     delete store[`flow:${raw.session}`]
@@ -592,6 +753,8 @@ const server = createServer((req, res) => {
           cwd: typeof b.cwd === 'string' ? b.cwd.trim().slice(0, 400) : (prev?.cwd || ''),
           transcriptPath: typeof b.transcriptPath === 'string' && b.transcriptPath.trim() ? b.transcriptPath.trim().slice(0, 500) : (prev?.transcriptPath || ''),
           hookControlled: b.hookControlled === true || prev?.hookControlled === true,
+          isCli: typeof b.isCli === 'boolean' ? b.isCli : (prev?.isCli ?? false),
+          client: typeof b.client === 'string' && b.client.trim() ? b.client.trim().slice(0, 40) : (prev?.client || ''),
           uiBridgeSeen,
           uiBridge: uiBridgeSeen > 0 && nowMs - uiBridgeSeen <= 8_000,
           active: typeof b.active === 'number' ? b.active : nowMs,
@@ -599,6 +762,13 @@ const server = createServer((req, res) => {
           seen: nowMs,
         }
         liveSessions.set(id, s)
+        const claimedAt = Math.max(Number(s.claimed) || 0, Number(store.chats?.[id]) || 0)
+        if (claimedAt > 0) {
+          store = readStore()
+          if (!store.savedChats || typeof store.savedChats !== 'object') store.savedChats = {}
+          store.savedChats[id] = enrichSavedChat(id, { ...(store.savedChats[id] || {}), ...s, claimed: claimedAt }, claimedAt)
+          writeStore(store)
+        }
         const peek = b.peek === true
         const waiting = peek ? [] : (inbox.get(id) ?? [])
         if (!peek && waiting.length) inbox.delete(id)

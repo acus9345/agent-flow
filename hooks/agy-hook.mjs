@@ -379,6 +379,8 @@ async function main() {
     active: now,
     claimed,
     hookControlled: true,
+    isCli: false,
+    client: 'antigravity',
     updatedAt: now,
   }
   writeJson(storePath, store)
@@ -398,6 +400,8 @@ async function main() {
     active: now,
     claimed,
     hookControlled: true,
+    isCli: false,
+    client: 'antigravity',
     peek,
   })
 

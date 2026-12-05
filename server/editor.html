@@ -411,6 +411,9 @@
     transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
   }
   .chat .cn { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .chat.offline .cn { opacity: 0.72; }
+  .chat.offline:hover .cn,
+  .chat.offline.sel .cn { opacity: 1; }
   .chat:hover { background: var(--hover); color: var(--text); }
   .chat.sel {
     background: var(--sel-row);
@@ -3732,6 +3735,7 @@ function chatName(s) { return typedIn(s) || folderOf(s) }
 function chatList() {
   const v = S && S.viewing
   const claimed = (S && S.chats) || {}
+  const saved = (S && S.savedChats) || {}
   const removed = S && S.removedChats
   const removedAt = id => {
     if (!removed) return 0
@@ -3739,7 +3743,35 @@ function chatList() {
     return Number(removed[id]) || 0
   }
   const claimedAt = s => Math.max(Number(claimed[s.id]) || 0, Number(s.claimed) || 0)
-  return ((S && S.sessions) || [])
+  const byId = new Map()
+  for (const s of (S && S.sessions) || []) {
+    if (!s || !s.id) continue
+    const sv = saved[s.id] && typeof saved[s.id] === 'object' ? saved[s.id] : null
+    byId.set(s.id, {
+      ...(sv || {}),
+      ...s,
+      label: s.label || (sv && sv.label) || '',
+      cwd: s.cwd || (sv && sv.cwd) || '',
+      model: s.model || (sv && sv.model) || '',
+      client: s.client || (sv && sv.client) || '',
+      isCli: typeof s.isCli === 'boolean' ? s.isCli : Boolean(sv && sv.isCli),
+      desktopSessionId: s.desktopSessionId || (sv && sv.desktopSessionId) || '',
+      offline: false,
+    })
+  }
+  for (const [id, sv] of Object.entries(saved)) {
+    if (!id || !sv || typeof sv !== 'object' || byId.has(id)) continue
+    const cAt = Math.max(Number(claimed[id]) || 0, Number(sv.claimed) || 0)
+    if (cAt <= 0) continue
+    byId.set(id, { ...sv, id, claimed: cAt, offline: true })
+  }
+  for (const [id, at] of Object.entries(claimed)) {
+    if (!id || byId.has(id)) continue
+    const cAt = Number(at) || 0
+    if (cAt <= 0) continue
+    byId.set(id, { id, label: '', cwd: '', claimed: cAt, isCli: false, offline: true })
+  }
+  return [...byId.values()]
     .filter(s => {
       if (!s || !s.id) return false
       const cAt = claimedAt(s)
@@ -3775,14 +3807,14 @@ function renderChats() {
   const curSess = ((S && S.sessions) || []).find(x => x.id === v)
   const extHost = isExternalSession(v)
   el('task').placeholder = curSess && curSess.hookControlled
-    ? (flow && flow.everyPrompt !== false
+    ? (flow && flow.everyPrompt === true
         ? 'Type in Antigravity (On send is active) — or queue a mid-turn follow-up here'
         : 'Turn on "On send" and type in Antigravity — or queue a task for the next turn')
     : extHost
       ? `Separate headless ${curSess.model} CLI run (type in ${curSess.model} directly to use that chat's history)`
       : 'Task, e.g. add a --verbose flag'
   const list = el('chatList'), chats = chatList()
-  const key = chats.map(s => s.id + ':' + chatName(s)).join('|') + '/' + v
+  const key = chats.map(s => s.id + ':' + chatName(s) + ':' + (s.offline ? '0' : '1') + ':' + (s.isCli ? 'c' : 'g')).join('|') + '/' + v
   if (list.dataset.key === key) return
   list.dataset.key = key
   list.textContent = ''
@@ -3793,21 +3825,35 @@ function renderChats() {
   }
   for (const s of chats) {
     const b = document.createElement('div')
-    b.className = 'chat' + (s.id === v ? ' sel' : '')
+    b.className = 'chat' + (s.id === v ? ' sel' : '') + (s.offline ? ' offline' : '')
     b.setAttribute('role', 'button')
     b.tabIndex = 0
     b.innerHTML = '<span class="cn"></span><span class="chat-acts"><button class="flat chat-del" title="Delete chat" aria-label="Delete chat">' + TRASH_ICON + '</button></span>'
     b.querySelector('.cn').textContent = chatName(s)
-    b.title = s.label || s.id
-    b.addEventListener('click', e => { if (!e.target.closest('.chat-del')) viewChat(s.id) })
-    b.addEventListener('keydown', e => { if (e.target === b && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); viewChat(s.id) } })
+    const baseTitle = s.label || s.id
+    b.title = s.offline ? (s.isCli ? `${baseTitle} (closed CLI session)` : `${baseTitle} (closed — click to open)`) : baseTitle
+    b.addEventListener('click', e => { if (!e.target.closest('.chat-del')) viewChat(s) })
+    b.addEventListener('keydown', e => { if (e.target === b && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); viewChat(s) } })
     b.querySelector('.chat-del').addEventListener('click', e => { e.stopPropagation(); deleteChat(s) })
     list.appendChild(b)
   }
 }
-function viewChat(id) {
-  if (S && S.viewing === id) return
-  send({ op: 'view', session: id })
+function viewChat(s) {
+  const id = typeof s === 'string' ? s : s.id
+  if (!id) return
+  if (!S || S.viewing !== id) send({ op: 'view', session: id })
+  if (typeof s === 'object' && s && s.offline && !s.isCli) {
+    send({
+      op: 'open-session',
+      session: id,
+      client: s.client || '',
+      cwd: s.cwd || '',
+      hookControlled: Boolean(s.hookControlled),
+      desktopSessionId: s.desktopSessionId || '',
+      isCli: false,
+    })
+    toast(`Opening "${chatName(s)}"…`)
+  }
 }
 function addStepAt(kind, at) {
   if (kind === 'messages') return placeBoard(at)

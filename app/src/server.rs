@@ -48,6 +48,8 @@ struct Session {
     cwd: String,
     transcript_path: String,
     hook_controlled: bool,
+    is_cli: Option<bool>,
+    client: String,
     ui_bridge_seen: u64,
     active: f64,
     /// When /agent-flow was last typed in that chat: the editor switches to it.
@@ -61,6 +63,7 @@ struct Shared {
     /// Bumped on every new state, so a waiting /api/op knows one came.
     state_seq: u64,
     sessions: HashMap<String, Session>,
+    saved_chats: HashMap<String, Value>,
     inbox: HashMap<String, Vec<Value>>,
     ext_convos: HashMap<String, Vec<Value>>,
     watched_transcript: (String, u64),
@@ -378,6 +381,223 @@ fn read_agy_transcript(path: &Path) -> Vec<Value> {
     items
 }
 
+fn home_dir() -> Option<PathBuf> {
+    std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).ok().map(PathBuf::from)
+}
+
+fn open_uri(uri: &str) -> bool {
+    if uri.is_empty() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("cmd.exe");
+        cmd.args(["/c", "start", "", uri]).creation_flags(0x08000000);
+        return cmd.spawn().is_ok();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return Command::new("open").arg(uri).spawn().is_ok();
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        return Command::new("xdg-open").arg(uri).spawn().is_ok();
+    }
+}
+
+fn scan_claude_desktop_dir(dir: &Path, cli_id: &str, depth: usize) -> Option<(String, String, String)> {
+    if depth > 4 || !dir.exists() {
+        return None;
+    }
+    let Ok(entries) = fs::read_dir(dir) else { return None };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if let Some(hit) = scan_claude_desktop_dir(&p, cli_id, depth + 1) {
+                return Some(hit);
+            }
+        } else if p.extension().and_then(|e| e.to_str()) == Some("json") {
+            let Ok(raw) = fs::read_to_string(&p) else { continue };
+            if !raw.contains(cli_id) {
+                continue;
+            }
+            let Ok(obj) = serde_json::from_str::<Value>(&raw) else { continue };
+            if obj.get("cliSessionId").and_then(Value::as_str) == Some(cli_id) {
+                let desktop_id = obj.get("sessionId").and_then(Value::as_str).unwrap_or("").to_string();
+                let title = obj.get("title").and_then(Value::as_str).unwrap_or("").to_string();
+                let cwd = obj.get("cwd").and_then(Value::as_str).unwrap_or("").to_string();
+                return Some((desktop_id, title, cwd));
+            }
+        }
+    }
+    None
+}
+
+fn find_claude_desktop_session(cli_id: &str) -> Option<(String, String, String)> {
+    if cli_id.is_empty() {
+        return None;
+    }
+    let mut roots: Vec<PathBuf> = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            let claude_data = PathBuf::from(local_app).join("Claude-Data");
+            if let Ok(entries) = fs::read_dir(&claude_data) {
+                for ent in entries.flatten() {
+                    if ent.path().is_dir() {
+                        roots.push(ent.path().join("claude-code-sessions"));
+                    }
+                }
+            }
+        }
+        if let Ok(app_data) = std::env::var("APPDATA") {
+            roots.push(PathBuf::from(app_data).join("Claude").join("claude-code-sessions"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = home_dir() {
+            roots.push(home.join("Library").join("Application Support").join("Claude").join("claude-code-sessions"));
+        }
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        if let Some(home) = home_dir() {
+            roots.push(home.join(".config").join("Claude").join("claude-code-sessions"));
+        }
+    }
+    for root in roots {
+        if let Some(hit) = scan_claude_desktop_dir(&root, cli_id, 0) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+fn find_claude_transcript_meta(chat_id: &str) -> Option<(String, String, String)> {
+    let base = std::env::var("CLAUDE_CONFIG_DIR")
+        .ok()
+        .map(PathBuf::from)
+        .or_else(|| home_dir().map(|h| h.join(".claude")))?;
+    let proj_dir = base.join("projects");
+    let Ok(entries) = fs::read_dir(&proj_dir) else { return None };
+    let file_name = format!("{chat_id}.jsonl");
+    for ent in entries.flatten() {
+        let p = ent.path().join(&file_name);
+        if !p.exists() {
+            continue;
+        }
+        let Ok(mut f) = File::open(&p) else { continue };
+        let mut buf = vec![0u8; 16_384];
+        let Ok(n) = f.read(&mut buf) else { continue };
+        buf.truncate(n);
+        let raw = String::from_utf8_lossy(&buf);
+        let mut entrypoint = String::new();
+        let mut cwd = String::new();
+        for line in raw.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+            if entrypoint.is_empty() {
+                if let Some(ep) = v.get("entrypoint").and_then(Value::as_str) {
+                    entrypoint = ep.to_ascii_lowercase();
+                }
+            }
+            if cwd.is_empty() {
+                if let Some(c) = v.get("cwd").and_then(Value::as_str) {
+                    cwd = c.to_string();
+                }
+            }
+            if !entrypoint.is_empty() && !cwd.is_empty() {
+                break;
+            }
+        }
+        return Some((entrypoint, cwd, p.to_string_lossy().into_owned()));
+    }
+    None
+}
+
+fn is_agy_chat_id(chat_id: &str) -> bool {
+    home_dir()
+        .map(|h| h.join(".gemini").join("antigravity").join("brain").join(chat_id).exists())
+        .unwrap_or(false)
+}
+
+fn enrich_saved_chat(id: &str, base: Option<Value>, claimed_at: f64) -> Value {
+    let mut obj = match base {
+        Some(Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    };
+    obj.insert("id".into(), Value::String(id.to_string()));
+    let prev_claimed = obj.get("claimed").and_then(Value::as_f64).unwrap_or(0.0);
+    obj.insert("claimed".into(), json!(prev_claimed.max(claimed_at)));
+    let is_agy = obj.get("hookControlled") == Some(&Value::Bool(true))
+        || obj.get("client").and_then(Value::as_str) == Some("antigravity")
+        || is_agy_chat_id(id);
+    if is_agy {
+        obj.insert("hookControlled".into(), Value::Bool(true));
+        obj.insert("client".into(), Value::String("antigravity".into()));
+        obj.insert("isCli".into(), Value::Bool(false));
+        return Value::Object(obj);
+    }
+    let needs_desktop = obj.get("desktopSessionId").and_then(Value::as_str).unwrap_or("").is_empty()
+        || obj.get("label").and_then(Value::as_str).unwrap_or("").is_empty();
+    if needs_desktop {
+        if let Some((desktop_id, title, cwd)) = find_claude_desktop_session(id) {
+            if !desktop_id.is_empty() {
+                obj.insert("desktopSessionId".into(), Value::String(desktop_id));
+            }
+            if obj.get("label").and_then(Value::as_str).unwrap_or("").is_empty() && !title.is_empty() {
+                obj.insert("label".into(), Value::String(title));
+            }
+            if obj.get("cwd").and_then(Value::as_str).unwrap_or("").is_empty() && !cwd.is_empty() {
+                obj.insert("cwd".into(), Value::String(cwd));
+            }
+            obj.entry("isCli".to_string()).or_insert(Value::Bool(false));
+            if obj.get("client").and_then(Value::as_str).unwrap_or("").is_empty() {
+                obj.insert("client".into(), Value::String("claude-desktop".into()));
+            }
+        }
+    }
+    let needs_tr = !obj.contains_key("isCli")
+        || obj.get("cwd").and_then(Value::as_str).unwrap_or("").is_empty()
+        || obj.get("client").and_then(Value::as_str).unwrap_or("").is_empty();
+    if needs_tr {
+        if let Some((ep, cwd, tp)) = find_claude_transcript_meta(id) {
+            if obj.get("cwd").and_then(Value::as_str).unwrap_or("").is_empty() && !cwd.is_empty() {
+                obj.insert("cwd".into(), Value::String(cwd));
+            }
+            if obj.get("transcriptPath").and_then(Value::as_str).unwrap_or("").is_empty() && !tp.is_empty() {
+                obj.insert("transcriptPath".into(), Value::String(tp));
+            }
+            if !obj.contains_key("isCli") && !ep.is_empty() {
+                obj.insert("isCli".into(), Value::Bool(ep == "cli"));
+            }
+            if obj.get("client").and_then(Value::as_str).unwrap_or("").is_empty() && !ep.is_empty() {
+                obj.insert("client".into(), Value::String(ep));
+            }
+        }
+    }
+    obj.entry("isCli".to_string()).or_insert(Value::Bool(false));
+    Value::Object(obj)
+}
+
+fn load_saved_chats_file(dir: &Path) -> HashMap<String, Value> {
+    let p = dir.join("saved-chats.json");
+    let Ok(raw) = fs::read_to_string(&p) else { return HashMap::new() };
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) else { return HashMap::new() };
+    map.into_iter().collect()
+}
+
+fn save_saved_chats_file(dir: &Path, saved: &HashMap<String, Value>) {
+    let mut map = serde_json::Map::new();
+    for (k, v) in saved {
+        map.insert(k.clone(), v.clone());
+    }
+    let _ = fs::write(dir.join("saved-chats.json"), Value::Object(map).to_string());
+}
+
 impl Server {
     fn token_ok(&self, given: Option<&str>) -> bool {
         same_secret(given.unwrap_or("").as_bytes(), self.token.as_bytes())
@@ -428,6 +648,8 @@ impl Server {
                 "active": s.active,
                 "claimed": s.claimed,
                 "hookControlled": s.hook_controlled,
+                "isCli": s.is_cli.unwrap_or(false),
+                "client": s.client,
                 "uiBridge": s.ui_bridge_seen > 0 && now.saturating_sub(s.ui_bridge_seen) <= 8_000,
             }))
             .collect()
@@ -437,6 +659,40 @@ impl Server {
         match shared.state.clone() {
             Some(Value::Object(mut state)) => {
                 state.insert("sessions".into(), Value::Array(Self::live_sessions(shared)));
+                let mut merged_saved = serde_json::Map::new();
+                if let Some(Value::Object(from_mod)) = state.get("savedChats") {
+                    for (id, meta) in from_mod {
+                        if let Some(existing) = shared.saved_chats.get(id) {
+                            merged_saved.insert(id.clone(), existing.clone());
+                        } else {
+                            let c_at = meta.get("claimed").and_then(Value::as_f64).unwrap_or(0.0);
+                            let enriched = enrich_saved_chat(id, Some(meta.clone()), c_at);
+                            shared.saved_chats.insert(id.clone(), enriched.clone());
+                            merged_saved.insert(id.clone(), enriched);
+                        }
+                    }
+                }
+                if let Some(Value::Object(chats_map)) = state.get("chats") {
+                    for (id, val) in chats_map {
+                        let c_at = val.as_f64().unwrap_or(0.0);
+                        if c_at <= 0.0 {
+                            continue;
+                        }
+                        if let Some(existing) = shared.saved_chats.get(id) {
+                            merged_saved.insert(id.clone(), existing.clone());
+                        } else {
+                            let enriched = enrich_saved_chat(id, None, c_at);
+                            shared.saved_chats.insert(id.clone(), enriched.clone());
+                            merged_saved.insert(id.clone(), enriched);
+                        }
+                    }
+                }
+                for (id, meta) in &shared.saved_chats {
+                    if !merged_saved.contains_key(id) {
+                        merged_saved.insert(id.clone(), meta.clone());
+                    }
+                }
+                state.insert("savedChats".into(), Value::Object(merged_saved));
                 if let Some(Value::Object(convo)) = state.get_mut("convo") {
                     let chat = convo.get("chat").and_then(Value::as_str).unwrap_or("").to_string();
                     let empty_items = convo.get("items").and_then(Value::as_array).map(|a| a.is_empty()).unwrap_or(true);
@@ -583,7 +839,10 @@ impl Server {
                 let prev_tp = shared.sessions.get(&id).map(|s| s.transcript_path.clone()).unwrap_or_default();
                 let prev_hc = shared.sessions.get(&id).map(|s| s.hook_controlled).unwrap_or(false);
                 let prev_ub = shared.sessions.get(&id).map(|s| s.ui_bridge_seen).unwrap_or(0);
+                let prev_cli = shared.sessions.get(&id).and_then(|s| s.is_cli);
+                let prev_client = shared.sessions.get(&id).map(|s| s.client.clone()).unwrap_or_default();
                 let given_tp = text(body.get("transcriptPath"), 500);
+                let given_client = text(body.get("client"), 40);
                 let ts_now = now_ms();
                 let now = Session {
                     id: id.clone(),
@@ -592,11 +851,56 @@ impl Server {
                     cwd: text(body.get("cwd"), 400),
                     transcript_path: if given_tp.is_empty() { prev_tp } else { given_tp },
                     hook_controlled: body.get("hookControlled") == Some(&Value::Bool(true)) || prev_hc,
+                    is_cli: body.get("isCli").and_then(Value::as_bool).or(prev_cli),
+                    client: if given_client.is_empty() { prev_client } else { given_client },
                     ui_bridge_seen: if body.get("uiBridge") == Some(&Value::Bool(true)) { ts_now } else { prev_ub },
                     active: body.get("active").and_then(Value::as_f64).unwrap_or(0.0),
                     claimed: body.get("claimed").and_then(Value::as_f64).unwrap_or(0.0),
                     seen: ts_now,
                 };
+                let state_claimed = shared
+                    .state
+                    .as_ref()
+                    .and_then(|st| st.get("chats"))
+                    .and_then(|c| c.get(&id))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                let eff_claimed = now.claimed.max(state_claimed);
+                if eff_claimed > 0.0 {
+                    let prev_saved = shared.saved_chats.get(&id).cloned();
+                    let mut obj = match prev_saved {
+                        Some(Value::Object(m)) => m,
+                        _ => serde_json::Map::new(),
+                    };
+                    obj.insert("id".into(), Value::String(id.clone()));
+                    if !now.label.is_empty() {
+                        obj.insert("label".into(), Value::String(now.label.clone()));
+                    }
+                    if !now.model.is_empty() {
+                        obj.insert("model".into(), Value::String(now.model.clone()));
+                    }
+                    if !now.cwd.is_empty() {
+                        obj.insert("cwd".into(), Value::String(now.cwd.clone()));
+                    }
+                    if !now.transcript_path.is_empty() {
+                        obj.insert("transcriptPath".into(), Value::String(now.transcript_path.clone()));
+                    }
+                    if now.hook_controlled {
+                        obj.insert("hookControlled".into(), Value::Bool(true));
+                    }
+                    if let Some(cli) = now.is_cli {
+                        obj.insert("isCli".into(), Value::Bool(cli));
+                    }
+                    if !now.client.is_empty() {
+                        obj.insert("client".into(), Value::String(now.client.clone()));
+                    }
+                    obj.insert("claimed".into(), json!(eff_claimed));
+                    let enriched = enrich_saved_chat(&id, Some(Value::Object(obj)), eff_claimed);
+                    if shared.saved_chats.get(&id) != Some(&enriched) {
+                        shared.saved_chats.insert(id.clone(), enriched);
+                        save_saved_chats_file(&self.dir, &shared.saved_chats);
+                    }
+                }
                 let changed = match shared.sessions.get(&id) {
                     Some(b) => {
                         b.label != now.label
@@ -604,6 +908,8 @@ impl Server {
                             || b.active != now.active
                             || b.claimed != now.claimed
                             || b.hook_controlled != now.hook_controlled
+                            || b.is_cli != now.is_cli
+                            || b.client != now.client
                     }
                     None => true,
                 };
@@ -669,7 +975,60 @@ impl Server {
             }
             "/api/op" => {
                 if let Some(op_obj) = body.get("op").and_then(Value::as_object) {
-                    if op_obj.get("op").and_then(Value::as_str) == Some("ext-msg") {
+                    let op_name = op_obj.get("op").and_then(Value::as_str).unwrap_or("");
+                    if op_name == "open-session" {
+                        if op_obj.get("isCli") == Some(&Value::Bool(true)) {
+                            return send(stream, 204, b"", plain);
+                        }
+                        let chat = text(op_obj.get("session"), 200);
+                        if !chat.is_empty() {
+                            let saved = self.shared.lock().unwrap().saved_chats.get(&chat).cloned();
+                            let saved_is_cli = saved.as_ref().and_then(|v| v.get("isCli")).and_then(Value::as_bool).unwrap_or(false);
+                            if saved_is_cli {
+                                return send(stream, 204, b"", plain);
+                            }
+                            let is_agy = op_obj.get("hookControlled") == Some(&Value::Bool(true))
+                                || op_obj.get("client").and_then(Value::as_str) == Some("antigravity")
+                                || saved.as_ref().and_then(|v| v.get("hookControlled")) == Some(&Value::Bool(true))
+                                || is_agy_chat_id(&chat);
+                            if is_agy {
+                                open_uri("antigravity://");
+                            } else {
+                                let given_desktop = text(op_obj.get("desktopSessionId"), 200);
+                                let saved_desktop = saved
+                                    .as_ref()
+                                    .and_then(|v| v.get("desktopSessionId"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                let desktop_id = if !given_desktop.is_empty() {
+                                    given_desktop
+                                } else if !saved_desktop.is_empty() {
+                                    saved_desktop
+                                } else {
+                                    find_claude_desktop_session(&chat).map(|(d, _, _)| d).unwrap_or_default()
+                                };
+                                let uri = if !desktop_id.is_empty() {
+                                    format!("claude://claude.ai/code/{desktop_id}")
+                                } else {
+                                    "claude://claude.ai/code".to_string()
+                                };
+                                open_uri(&uri);
+                            }
+                        }
+                        return send(stream, 204, b"", plain);
+                    }
+                    if op_name == "delete-chat" {
+                        let chat = text(op_obj.get("session"), 200);
+                        if !chat.is_empty() {
+                            let mut shared = self.shared.lock().unwrap();
+                            shared.sessions.remove(&chat);
+                            if shared.saved_chats.remove(&chat).is_some() {
+                                save_saved_chats_file(&self.dir, &shared.saved_chats);
+                            }
+                        }
+                    }
+                    if op_name == "ext-msg" {
                         let chat = text(op_obj.get("session"), 200);
                         let role = text(op_obj.get("role"), 20);
                         let msg = text(op_obj.get("text"), 12_000);
@@ -760,13 +1119,15 @@ fn main() {
             .and_then(|exe| Some(exe.parent()?.parent()?.parent()?.join("server")))
             .unwrap_or_else(|| PathBuf::from(".")),
     };
+    let mut initial_shared = Shared::default();
+    initial_shared.saved_chats = load_saved_chats_file(&dir);
     let server = Arc::new(Server {
         token: token.clone(),
         // Which agent-flow code started this server: a session with newer code takes over.
         version: config.get("version").and_then(Value::as_f64).unwrap_or(0.0),
         host: config.get("host").cloned().unwrap_or(Value::Null),
         dir: dir.clone(),
-        shared: Mutex::new(Shared::default()),
+        shared: Mutex::new(initial_shared),
         pushed: Condvar::new(),
         last_push: Mutex::new(Instant::now()),
     });

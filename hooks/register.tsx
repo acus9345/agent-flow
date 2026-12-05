@@ -61,6 +61,7 @@ const STORE_TOKEN = 'editor-token'
 // saved blocks every chat shares stay under `flow`. `chats` holds when /agent-flow was
 // typed in each chat, and `viewing` the chat whose workflow the editor shows.
 const STORE_CHATS = 'chats'
+const STORE_SAVED_CHATS = 'savedChats'
 const STORE_VIEWING = 'viewing'
 const STORE_SPLIT = 'flow-split'
 const TITLE_EVERY_MS = 20_000
@@ -105,10 +106,13 @@ const CHECK_IN_MS = 1_500
 // Raise it whenever the server or the ops change: a session running newer code
 // takes the editor over from one that runs older code (only the session that
 // edits the mod reloads it; the others keep the code they started with).
-const HOST_VERSION = 18
+const HOST_VERSION = 19
 let isTakingOver = false
 let link: { port: number; token: string } | undefined
 let sessionId = ''
+let sessionClient = 'claude-desktop'
+let sessionIsCli = false
+let lastSavedChatKey = ''
 let isCheckingIn = false
 // What the person last typed here, and when: names the session in the editor,
 // and the latest one is the session in use.
@@ -766,17 +770,19 @@ async function editorState($: $) {
   for (const n of flow.nodes) {
     view[n.id] = { number: number.get(n.id) ?? null, who: whoLabel(n, flow), tags: nodeTags(n).join(' · '), fill: fillOf(n) }
   }
-  const [run, designing, notice, storedChats] = await Promise.all([
+  const [run, designing, notice, storedChats, storedSavedChats] = await Promise.all([
     viewedRun($),
     read($, designingAtom),
     read($, noticeAtom),
     $.store.get(STORE_CHATS).catch(() => undefined),
+    $.store.get(STORE_SAVED_CHATS).catch(() => undefined),
   ])
   return {
     flow,
     viewing: viewed(),
     host: sessionId,
     chats: isRecord(storedChats) ? storedChats : {},
+    savedChats: isRecord(storedSavedChats) ? storedSavedChats : {},
     removedChats: Object.fromEntries(removedChats),
     convo: convo === undefined ? null : { chat: convo.chat, items: convoItems(convo), hasMore: convo.start > 0, note: convo.note },
     run,
@@ -909,13 +915,35 @@ async function checkIn($: $): Promise<boolean> {
       claimedAt = 0
     }
     const folder = cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? ''
+    const label = chatTitle !== '' ? chatTitle : lastTyped.text === '' ? folder : `${folder} · ${lastTyped.text}`
+    if (claimedAt > 0) {
+      const saveKey = `${label}|${model}|${cwd}|${claimedAt}|${sessionClient}|${sessionIsCli ? 1 : 0}`
+      if (saveKey !== lastSavedChatKey) {
+        lastSavedChatKey = saveKey
+        const rawSaved = await $.store.get(STORE_SAVED_CHATS).catch(() => undefined)
+        const nextSaved = isRecord(rawSaved) ? { ...rawSaved } : {}
+        nextSaved[sessionId] = {
+          id: sessionId,
+          label,
+          model,
+          cwd,
+          claimed: claimedAt,
+          client: sessionClient,
+          isCli: sessionIsCli,
+          hookControlled: false,
+        }
+        await $.store.set(STORE_SAVED_CHATS, nextSaved).catch(() => undefined)
+      }
+    }
     const answer = await post($, to, '/api/hello', {
       id: sessionId,
-      label: chatTitle !== '' ? chatTitle : lastTyped.text === '' ? folder : `${folder} · ${lastTyped.text}`,
+      label,
       model,
       cwd,
       active: lastTyped.at,
       claimed: claimedAt,
+      client: sessionClient,
+      isCli: sessionIsCli,
     })
     // Another session hosts the editor with older code: take it over, so the editor
     // understands what this code adds (it reads the same flow from the store).
@@ -1167,6 +1195,12 @@ async function onEditorOp($: $, raw: Record<string, unknown>, rev: number): Prom
       const nextChats: Record<string, number> = isRecord(rawChats) ? { ...(rawChats as Record<string, number>) } : {}
       delete nextChats[chat]
       await $.store.set(STORE_CHATS, nextChats).catch(() => undefined)
+      const rawSaved = await $.store.get(STORE_SAVED_CHATS).catch(() => undefined)
+      if (isRecord(rawSaved) && chat in rawSaved) {
+        const nextSaved = { ...rawSaved }
+        delete nextSaved[chat]
+        await $.store.set(STORE_SAVED_CHATS, nextSaved).catch(() => undefined)
+      }
       const rawMcp = await $.store.get('mcpSessions').catch(() => undefined)
       if (isRecord(rawMcp) && chat in rawMcp) {
         const nextMcp = { ...rawMcp }
@@ -1491,6 +1525,9 @@ async function ensureStarted($: $): Promise<void> {
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     sessionId = await $.session.id().catch(() => '')
+    const entrypoint = ((await $.env.get('CLAUDE_CODE_ENTRYPOINT').catch(() => undefined)) || '').trim().toLowerCase()
+    sessionIsCli = entrypoint === 'cli'
+    sessionClient = entrypoint || 'claude-desktop'
     const flow = sessionId === '' ? normalizeFlow(await $.store.get(STORE_FLOW)) : await loadFlowOf($, sessionId)
     await update($, flowAtom, () => flow)
     const [chats, shown] = await Promise.all([$.store.get(STORE_CHATS), $.store.get(STORE_VIEWING)].map(p => p.catch(() => undefined)))
