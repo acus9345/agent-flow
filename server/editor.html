@@ -3851,6 +3851,7 @@ function viewChat(s) {
     send({
       op: 'open-session',
       session: id,
+      label: s.label || chatName(s),
       client: s.client || '',
       cwd: s.cwd || '',
       hookControlled: Boolean(s.hookControlled),

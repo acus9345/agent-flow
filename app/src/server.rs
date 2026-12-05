@@ -405,10 +405,24 @@ fn open_uri(uri: &str) -> bool {
     }
 }
 
-fn open_desktop_app(kind: &str) -> bool {
+fn open_desktop_app(dir: &Path, kind: &str, title: &str) -> bool {
     let fallback_uri = if kind == "antigravity" { "antigravity://" } else { "claude://" };
     #[cfg(windows)]
     {
+        let script = dir.parent().unwrap_or(dir).join("cli").join("open-desktop-session.ps1");
+        if script.exists() {
+            let mut cmd = Command::new("powershell.exe");
+            cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"])
+                .arg(&script)
+                .args(["-App", kind]);
+            if !title.is_empty() {
+                cmd.args(["-Title", title]);
+            }
+            cmd.creation_flags(0x08000000);
+            if cmd.spawn().is_ok() {
+                return true;
+            }
+        }
         if kind != "antigravity" && Command::new("claude-desktop.exe").spawn().is_ok() {
             return true;
         }
@@ -416,6 +430,7 @@ fn open_desktop_app(kind: &str) -> bool {
     }
     #[cfg(target_os = "macos")]
     {
+        let _ = (dir, title);
         let app = if kind == "antigravity" { "Antigravity" } else { "Claude" };
         if Command::new("open").args(["-a", app]).spawn().is_ok() {
             return true;
@@ -424,6 +439,7 @@ fn open_desktop_app(kind: &str) -> bool {
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
+        let _ = (dir, title);
         return open_uri(fallback_uri);
     }
 }
@@ -1014,7 +1030,15 @@ impl Server {
                                 || op_obj.get("client").and_then(Value::as_str) == Some("antigravity")
                                 || saved.as_ref().and_then(|v| v.get("hookControlled")) == Some(&Value::Bool(true))
                                 || is_agy_chat_id(&chat);
-                            open_desktop_app(if is_agy { "antigravity" } else { "claude" });
+                            let given_label = text(op_obj.get("label"), 160);
+                            let saved_label = saved
+                                .as_ref()
+                                .and_then(|v| v.get("label"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let title = if !given_label.is_empty() { given_label } else { saved_label };
+                            open_desktop_app(&self.dir, if is_agy { "antigravity" } else { "claude" }, &title);
                         }
                         return send(stream, 204, b"", plain);
                     }

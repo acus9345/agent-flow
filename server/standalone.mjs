@@ -306,8 +306,19 @@ function openUri(uri) {
   }
 }
 
-function openDesktopApp(kind) {
+function openDesktopApp(kind, title = '') {
   if (process.platform === 'win32') {
+    const script = join(ROOT, 'cli', 'open-desktop-session.ps1')
+    if (existsSync(script)) {
+      try {
+        const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script, '-App', kind]
+        if (title) args.push('-Title', title)
+        const child = spawn('powershell.exe', args, { detached: true, stdio: 'ignore', windowsHide: true })
+        child.on('error', () => openUri(kind === 'antigravity' ? 'antigravity://' : 'claude://'))
+        child.unref()
+        return true
+      } catch {}
+    }
     if (kind === 'claude') {
       try {
         const child = spawn('claude-desktop.exe', [], { detached: true, stdio: 'ignore', windowsHide: false })
@@ -573,7 +584,8 @@ async function handleOp(raw, rev) {
     const saved = (store.savedChats && store.savedChats[id]) || (store.agySessions && store.agySessions[id]) || {}
     if (saved.isCli === true) return
     const isAgy = raw.hookControlled === true || raw.client === 'antigravity' || saved.hookControlled === true || existsSync(join(HOME, '.gemini', 'antigravity', 'brain', id))
-    openDesktopApp(isAgy ? 'antigravity' : 'claude')
+    const title = (typeof raw.label === 'string' && raw.label.trim()) || (typeof saved.label === 'string' ? saved.label.trim() : '')
+    openDesktopApp(isAgy ? 'antigravity' : 'claude', title)
     return
   }
   if (raw.op === 'delete-chat' && typeof raw.session === 'string' && raw.session) {
