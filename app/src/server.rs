@@ -411,9 +411,15 @@ fn is_app_running(kind: &str) -> bool {
         let images: &[&str] = match kind {
             "antigravity" => &["Antigravity.exe"],
             "codex" => &["Codex.exe"],
+            "dsh" => &["DeepSeek Harness.exe", "dsh.exe"],
+            "opencode" => &["OpenCode.exe", "opencode-desktop.exe"],
+            "zcode" => &["ZCode.exe"],
             "cursor" => &["Cursor.exe"],
             "vscode" => &["Code.exe"],
-            "dsh" => &["DeepSeek Harness.exe", "dsh.exe"],
+            "windsurf" => &["Windsurf.exe"],
+            "qoder" => &["Qoder.exe"],
+            "kiro" => &["Kiro.exe"],
+            "zed" => &["Zed.exe"],
             _ => &["claude.exe"],
         };
         for image in images {
@@ -434,8 +440,15 @@ fn is_app_running(kind: &str) -> bool {
         let proc_name = match kind {
             "antigravity" => "Antigravity",
             "codex" => "Codex",
+            "dsh" => "DeepSeek Harness",
+            "opencode" => "OpenCode",
+            "zcode" => "ZCode",
             "cursor" => "Cursor",
             "vscode" => "Code",
+            "windsurf" => "Windsurf",
+            "qoder" => "Qoder",
+            "kiro" => "Kiro",
+            "zed" => "Zed",
             _ => "Claude",
         };
         Command::new("pgrep")
@@ -447,50 +460,54 @@ fn is_app_running(kind: &str) -> bool {
 }
 
 fn open_desktop_app(kind: &str, session_id: &str, desktop_session_id: &str, cwd: &str) -> bool {
-    if kind == "antigravity" {
-        return open_uri("antigravity://");
+    let cwd_slash = cwd.replace('\\', "/");
+    match kind {
+        "antigravity" => open_uri("antigravity://"),
+        "codex" => {
+            let uri = if !session_id.is_empty() {
+                format!("codex://threads/{session_id}")
+            } else {
+                "codex://".to_string()
+            };
+            open_uri(&uri)
+        }
+        "dsh" => {
+            let clean = session_id.strip_prefix("deepseek:").unwrap_or(session_id);
+            let uri = if !clean.is_empty() {
+                format!("dsh://open?session={clean}")
+            } else {
+                "dsh://".to_string()
+            };
+            open_uri(&uri)
+        }
+        "opencode" => open_uri("opencode://"),
+        "cursor" => {
+            let uri = if session_id.starts_with("bc-") {
+                format!("cursor://anysphere.cursor-deeplink/agent?id={session_id}")
+            } else if !cwd_slash.is_empty() {
+                format!("cursor://file/{cwd_slash}")
+            } else {
+                "cursor://".to_string()
+            };
+            open_uri(&uri)
+        }
+        "zcode" | "vscode" | "windsurf" | "qoder" | "kiro" | "zed" => {
+            let uri = if !cwd_slash.is_empty() {
+                format!("{kind}://file/{cwd_slash}")
+            } else {
+                format!("{kind}://")
+            };
+            open_uri(&uri)
+        }
+        _ => {
+            let uri = if !desktop_session_id.is_empty() {
+                format!("claude://claude.ai/epitaxy/{desktop_session_id}")
+            } else {
+                "claude://".to_string()
+            };
+            open_uri(&uri)
+        }
     }
-    if kind == "codex" {
-        let uri = if !session_id.is_empty() {
-            format!("codex://threads/{session_id}")
-        } else {
-            "codex://".to_string()
-        };
-        return open_uri(&uri);
-    }
-    if kind == "dsh" {
-        let clean = session_id.strip_prefix("deepseek:").unwrap_or(session_id);
-        let uri = if !clean.is_empty() {
-            format!("dsh://open?session={clean}")
-        } else {
-            "dsh://".to_string()
-        };
-        return open_uri(&uri);
-    }
-    if kind == "cursor" {
-        let uri = if session_id.starts_with("bc-") {
-            format!("cursor://anysphere.cursor-deeplink/agent?id={session_id}")
-        } else if !cwd.is_empty() {
-            format!("cursor://file/{}", cwd.replace('\\', "/"))
-        } else {
-            "cursor://".to_string()
-        };
-        return open_uri(&uri);
-    }
-    if kind == "vscode" {
-        let uri = if !cwd.is_empty() {
-            format!("vscode://file/{}", cwd.replace('\\', "/"))
-        } else {
-            "vscode://".to_string()
-        };
-        return open_uri(&uri);
-    }
-    let uri = if !desktop_session_id.is_empty() {
-        format!("claude://claude.ai/epitaxy/{desktop_session_id}")
-    } else {
-        "claude://".to_string()
-    };
-    open_uri(&uri)
 }
 
 fn unarchive_claude_desktop_session(cli_id: &str) -> Option<String> {
@@ -1163,10 +1180,22 @@ impl Server {
                                 "codex"
                             } else if client == "dsh" || client == "deepseek" || chat.starts_with("deepseek:") || chat.starts_with("session-") {
                                 "dsh"
+                            } else if client == "opencode" {
+                                "opencode"
+                            } else if client == "zcode" {
+                                "zcode"
                             } else if client == "cursor" {
                                 "cursor"
                             } else if client == "claude-vscode" || client == "vscode" {
                                 "vscode"
+                            } else if client == "windsurf" {
+                                "windsurf"
+                            } else if client == "qoder" {
+                                "qoder"
+                            } else if client == "kiro" {
+                                "kiro"
+                            } else if client == "zed" {
+                                "zed"
                             } else {
                                 "claude"
                             };
