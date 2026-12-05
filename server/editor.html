@@ -1545,7 +1545,7 @@ const ADVISE_WHENS = [
 const INLINE_HEIGHT = 580
 
 let S = null                       // the latest state the mod pushed
-let flow = { nodes: [], edges: [], everyPrompt: true, squads: [] }
+let flow = { nodes: [], edges: [], everyPrompt: false, squads: [] }
 let selected = null
 let multi = new Set()               // cards picked together (right-drag a box, or Shift+click)
 let suppressMenu = false            // a right-drag selection ended: no context menu for it
@@ -2393,11 +2393,12 @@ function renderTop() {
     el('run').classList.toggle('busy', !!run.isActive)
   renderSess()
   const ev = el('every')
-  ev.classList.toggle('on', flow.everyPrompt !== false)
-  chipText(ev, flow.everyPrompt !== false ? 'Every prompt' : 'On send')
+  const isEvery = flow.everyPrompt === true
+  ev.classList.toggle('on', isEvery)
+  chipText(ev, isEvery ? 'Every prompt' : 'On send')
   el('back').disabled = !(S && S.history && S.history.back)
   el('fwd').disabled = !(S && S.history && S.history.forward)
-  ev.title = flow.everyPrompt !== false ? 'Runs on every prompt you type' : 'Runs when you press Enter here'
+  ev.title = isEvery ? 'Runs on every prompt you type' : 'Runs when you press Enter here'
   chipText(el('mode'), flow.auto ? 'Auto' : 'Workflow')
   el('mode').classList.toggle('on', !!flow.auto)
   if (el('modepop').style.display === 'block' && el('modepop').dataset.for !== 'to') fillMode()
@@ -2682,18 +2683,28 @@ function unlink(w) {
 let fits = 0
 function fit(smooth = fits > 0) {
   fits += 1
-  if (flow.nodes.length === 0) return
+  if (flow.nodes.length === 0) {
+    glide++
+    cam.x = 0; cam.y = 0; cam.z = 1
+    applyCam()
+    renderWires()
+    return
+  }
   const r = view.getBoundingClientRect()
+  if (r.width < 10 || r.height < 10) return
+  const dockEl = el('dock')
+  const dockH = dockEl ? Math.max(0, r.bottom - dockEl.getBoundingClientRect().top) + 12 : 0
+  const availH = Math.max(180, r.height - dockH)
   const minX = Math.min(...flow.nodes.map(n => n.x)) - 30
   const minY = Math.min(...flow.nodes.map(n => n.y)) - 40
   const maxX = Math.max(...flow.nodes.map(n => n.x + 264)) + 40
-  const maxY = Math.max(...flow.nodes.map(n => bottomOf(n.id) || n.y + 100)) + 70
-  const z = Math.max(0.8, Math.min(1.1, Math.min(r.width / (maxX - minX), r.height / (maxY - minY))))
-  const wide = (maxX - minX) * z > r.width, tall = (maxY - minY) * z > r.height
+  const maxY = Math.max(...flow.nodes.map(n => bottomOf(n.id) || n.y + 100)) + 40
+  const z = Math.max(0.35, Math.min(1.05, Math.min(r.width / (maxX - minX), availH / (maxY - minY))))
+  const wide = (maxX - minX) * z > r.width, tall = (maxY - minY) * z > availH
   const to = {
     z,
     x: wide ? 24 - minX * z : (r.width - (maxX - minX) * z) / 2 - minX * z,
-    y: tall ? 24 - minY * z : (r.height - (maxY - minY) * z) / 2 - minY * z,
+    y: tall ? 24 - minY * z : (availH - (maxY - minY) * z) / 2 - minY * z,
   }
   if (smooth) return glideTo(to)
   glide++
@@ -3795,14 +3806,21 @@ async function deleteChat(s) {
   toast(`Deleted "${name}"`)
 }
 let shownChat = null
+let switchFitRaf = 0
 function renderChats() {
   const v = (S && S.viewing) || ''
   // Runs go to the chat shown; another chat's workflow also fits the view to its cards.
   if (v && v !== shownChat) { chosen = new Map([[v, chosen.get(v) || '']]); saveChosen(); renderSess() }
   if (shownChat !== null && v !== shownChat) {
     selected = null; multi = new Set()
+    camTouched = false
+    glide++
+    cancelAnimationFrame(switchFitRaf)
+    switchFitRaf = requestAnimationFrame(() => {
+      if (!camTouched) fit(false)
+      switchFitRaf = requestAnimationFrame(() => { if (!camTouched) fit(false) })
+    })
     if (!REDUCED) world.animate([{ opacity: 0.2 }, { opacity: 1 }], { duration: 200, easing: 'ease-out' })
-    setTimeout(() => { camTouched = false; fit() }, 60)
   }
   shownChat = v
   const curSess = ((S && S.sessions) || []).find(x => x.id === v)
@@ -4837,8 +4855,8 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMode() 
 el('every').addEventListener('click', e => {
   e.stopPropagation()
   openMenuAbove([
-    [(flow.everyPrompt === false ? '✓ ' : '') + 'On send (Enter here)', () => send({ op: 'every', on: false })],
-    [(flow.everyPrompt !== false ? '✓ ' : '') + 'Every prompt you type', () => send({ op: 'every', on: true })],
+    [(flow.everyPrompt !== true ? '✓ ' : '') + 'On send (Enter here)', () => send({ op: 'every', on: false })],
+    [(flow.everyPrompt === true ? '✓ ' : '') + 'Every prompt you type', () => send({ op: 'every', on: true })],
   ], el('every'))
 })
 // ------------------------------------------------------- files for the run
