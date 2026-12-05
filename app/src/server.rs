@@ -405,18 +405,11 @@ fn open_uri(uri: &str) -> bool {
     }
 }
 
-fn focus_or_open_desktop_app(kind: &str) -> bool {
+fn open_desktop_app(kind: &str) -> bool {
     let fallback_uri = if kind == "antigravity" { "antigravity://" } else { "claude://" };
     #[cfg(windows)]
     {
-        let proc_name = if kind == "antigravity" { "Antigravity" } else { "Claude" };
-        let ps = format!(
-            "Add-Type -TypeDefinition @\"\nusing System; using System.Runtime.InteropServices;\npublic class AfFocus {{\n  [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr h, int n);\n  [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr h);\n}}\n\"@\n$p = Get-Process -Name '{proc_name}' -ErrorAction SilentlyContinue | Where-Object {{ $_.MainWindowHandle -ne 0 }} | Select-Object -First 1\nif ($p) {{\n  [AfFocus]::ShowWindow($p.MainWindowHandle, 9) | Out-Null\n  [AfFocus]::SetForegroundWindow($p.MainWindowHandle) | Out-Null\n}} else {{\n  Start-Process '{fallback_uri}'\n}}"
-        );
-        let mut cmd = Command::new("pwsh");
-        cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
-            .creation_flags(0x08000000);
-        if cmd.spawn().is_ok() {
+        if kind != "antigravity" && Command::new("claude-desktop.exe").spawn().is_ok() {
             return true;
         }
         return open_uri(fallback_uri);
@@ -1021,7 +1014,7 @@ impl Server {
                                 || op_obj.get("client").and_then(Value::as_str) == Some("antigravity")
                                 || saved.as_ref().and_then(|v| v.get("hookControlled")) == Some(&Value::Bool(true))
                                 || is_agy_chat_id(&chat);
-                            focus_or_open_desktop_app(if is_agy { "antigravity" } else { "claude" });
+                            open_desktop_app(if is_agy { "antigravity" } else { "claude" });
                         }
                         return send(stream, 204, b"", plain);
                     }
