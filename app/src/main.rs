@@ -121,6 +121,11 @@ fn main() {
                 }
                 "top:on" => window.set_always_on_top(true),
                 "top:off" => window.set_always_on_top(false),
+                "refocus" => {
+                    window.set_focus();
+                    #[cfg(windows)]
+                    refocus_window(&window);
+                }
                 other => {
                     if let Some(dir) = other.strip_prefix("resize:").and_then(direction) {
                         let _ = window.drag_resize_window(dir);
@@ -206,6 +211,31 @@ fn reachable(url: &str) -> bool {
     match port {
         Some(port) => TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(300)).is_ok(),
         None => false,
+    }
+}
+
+#[cfg(windows)]
+fn refocus_window(window: &tao::window::Window) {
+    use tao::platform::windows::WindowExtWindows;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow, SetWindowPos,
+        HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE,
+    };
+    let hwnd = HWND(window.hwnd() as *mut core::ffi::c_void);
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg != hwnd {
+            let mut fg_pid = 0u32;
+            let mut my_pid = 0u32;
+            let _ = GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+            let _ = GetWindowThreadProcessId(hwnd, Some(&mut my_pid));
+            // Briefly pulse TOPMOST -> NOTOPMOST so Windows brings Agent Flow back above
+            // the session app without leaving it pinned always-on-top.
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+            let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+            let _ = SetForegroundWindow(hwnd);
+        }
     }
 }
 

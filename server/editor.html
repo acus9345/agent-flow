@@ -3866,7 +3866,7 @@ function viewChat(s) {
     const now = Date.now()
     if (lastOpenSession.id === id && now - lastOpenSession.at < 1500) return
     lastOpenSession = { id, at: now }
-    send({
+    const op = {
       op: 'open-session',
       session: id,
       label: s.label || chatName(s),
@@ -3875,7 +3875,22 @@ function viewChat(s) {
       hookControlled: Boolean(s.hookControlled),
       desktopSessionId: s.desktopSessionId || '',
       isCli: false,
+    }
+    fetch('/api/op', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-flow-token': TOKEN },
+      body: JSON.stringify({ op, rev: ++rev }),
     })
+      .then(r => (r.ok && r.status === 200 ? r.json() : null))
+      .then(res => {
+        // Keep Agent Flow in front when switching sessions inside an already-running app;
+        // when actually launching a closed agent app (launched: true), let it come forward.
+        if (res && res.launched === false && !res.skipped && window.__agentFlowApp && window.ipc) {
+          setTimeout(() => window.ipc.postMessage('refocus'), 220)
+          setTimeout(() => window.ipc.postMessage('refocus'), 520)
+        }
+      })
+      .catch(() => {})
     toast(`Opening "${chatName(s)}"…`)
   }
 }

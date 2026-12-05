@@ -405,12 +405,69 @@ fn open_uri(uri: &str) -> bool {
     }
 }
 
-fn open_desktop_app(kind: &str, session_id: &str, desktop_session_id: &str) -> bool {
+fn is_app_running(kind: &str) -> bool {
+    #[cfg(windows)]
+    {
+        let image = match kind {
+            "antigravity" => "Antigravity.exe",
+            "codex" => "Codex.exe",
+            "cursor" => "Cursor.exe",
+            "vscode" => "Code.exe",
+            _ => "claude.exe",
+        };
+        let mut cmd = Command::new("tasklist");
+        cmd.args(["/FI", &format!("IMAGENAME eq {image}"), "/NH"])
+            .creation_flags(0x08000000);
+        if let Ok(out) = cmd.output() {
+            let s = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+            return s.contains(&image.to_ascii_lowercase());
+        }
+        return false;
+    }
+    #[cfg(not(windows))]
+    {
+        let proc_name = match kind {
+            "antigravity" => "Antigravity",
+            "codex" => "Codex",
+            "cursor" => "Cursor",
+            "vscode" => "Code",
+            _ => "Claude",
+        };
+        Command::new("pgrep")
+            .args(["-x", proc_name])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+}
+
+fn open_desktop_app(kind: &str, session_id: &str, desktop_session_id: &str, cwd: &str) -> bool {
     if kind == "antigravity" {
         return open_uri("antigravity://");
     }
-    if kind == "codex" && !session_id.is_empty() {
-        return open_uri(&format!("codex://threads/{session_id}"));
+    if kind == "codex" {
+        let uri = if !session_id.is_empty() {
+            format!("codex://threads/{session_id}")
+        } else {
+            "codex://".to_string()
+        };
+        return open_uri(&uri);
+    }
+    if kind == "cursor" {
+        let uri = if !cwd.is_empty() {
+            format!("cursor://file/{}", cwd.replace('\\', "/"))
+        } else {
+            "cursor://".to_string()
+        };
+        return open_uri(&uri);
+    }
+    if kind == "vscode" {
+        let uri = if !cwd.is_empty() {
+            format!("vscode://file/{}", cwd.replace('\\', "/"))
+        } else {
+            "vscode://".to_string()
+        };
+        return open_uri(&uri);
     }
     let uri = if !desktop_session_id.is_empty() {
         format!("claude://claude.ai/epitaxy/{desktop_session_id}")
@@ -1062,53 +1119,71 @@ impl Server {
                     let op_name = op_obj.get("op").and_then(Value::as_str).unwrap_or("");
                     if op_name == "open-session" {
                         if op_obj.get("isCli") == Some(&Value::Bool(true)) {
-                            return send(stream, 204, b"", plain);
+                            return send_json(stream, &json!({ "ok": true, "launched": false, "skipped": true }));
                         }
                         let chat = text(op_obj.get("session"), 200);
+                        let mut launched = false;
                         if !chat.is_empty() {
                             let saved = self.shared.lock().unwrap().saved_chats.get(&chat).cloned();
                             let saved_is_cli = saved.as_ref().and_then(|v| v.get("isCli")).and_then(Value::as_bool).unwrap_or(false);
                             if saved_is_cli {
-                                return send(stream, 204, b"", plain);
+                                return send_json(stream, &json!({ "ok": true, "launched": false, "skipped": true }));
                             }
                             let is_agy = op_obj.get("hookControlled") == Some(&Value::Bool(true))
                                 || op_obj.get("client").and_then(Value::as_str) == Some("antigravity")
                                 || saved.as_ref().and_then(|v| v.get("hookControlled")) == Some(&Value::Bool(true))
                                 || is_agy_chat_id(&chat);
-                            if is_agy {
-                                open_desktop_app("antigravity", &chat, "");
+                            let given_client = text(op_obj.get("client"), 40);
+                            let saved_client = saved
+                                .as_ref()
+                                .and_then(|v| v.get("client"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let client = if !given_client.is_empty() { given_client } else { saved_client };
+                            let kind = if is_agy {
+                                "antigravity"
+                            } else if client == "codex" {
+                                "codex"
+                            } else if client == "cursor" {
+                                "cursor"
+                            } else if client == "claude-vscode" || client == "vscode" {
+                                "vscode"
                             } else {
-                                let given_client = text(op_obj.get("client"), 40);
-                                let saved_client = saved
+                                "claude"
+                            };
+                            let was_running = is_app_running(kind);
+                            launched = !was_running;
+                            let cwd = {
+                                let g = text(op_obj.get("cwd"), 400);
+                                if !g.is_empty() {
+                                    g
+                                } else {
+                                    saved.as_ref().and_then(|v| v.get("cwd")).and_then(Value::as_str).unwrap_or("").to_string()
+                                }
+                            };
+                            if kind == "claude" {
+                                let unarchived_id = unarchive_claude_desktop_session(&chat).unwrap_or_default();
+                                let given_desktop = text(op_obj.get("desktopSessionId"), 200);
+                                let saved_desktop = saved
                                     .as_ref()
-                                    .and_then(|v| v.get("client"))
+                                    .and_then(|v| v.get("desktopSessionId"))
                                     .and_then(Value::as_str)
                                     .unwrap_or("")
                                     .to_string();
-                                let client = if !given_client.is_empty() { given_client } else { saved_client };
-                                if client == "codex" {
-                                    open_desktop_app("codex", &chat, "");
+                                let desktop_id = if !unarchived_id.is_empty() {
+                                    unarchived_id
+                                } else if !given_desktop.is_empty() {
+                                    given_desktop
                                 } else {
-                                    let unarchived_id = unarchive_claude_desktop_session(&chat).unwrap_or_default();
-                                    let given_desktop = text(op_obj.get("desktopSessionId"), 200);
-                                    let saved_desktop = saved
-                                        .as_ref()
-                                        .and_then(|v| v.get("desktopSessionId"))
-                                        .and_then(Value::as_str)
-                                        .unwrap_or("")
-                                        .to_string();
-                                    let desktop_id = if !unarchived_id.is_empty() {
-                                        unarchived_id
-                                    } else if !given_desktop.is_empty() {
-                                        given_desktop
-                                    } else {
-                                        saved_desktop
-                                    };
-                                    open_desktop_app("claude", &chat, &desktop_id);
-                                }
+                                    saved_desktop
+                                };
+                                open_desktop_app("claude", &chat, &desktop_id, &cwd);
+                            } else {
+                                open_desktop_app(kind, &chat, "", &cwd);
                             }
                         }
-                        return send(stream, 204, b"", plain);
+                        return send_json(stream, &json!({ "ok": true, "launched": launched }));
                     }
                     if op_name == "delete-chat" {
                         let chat = text(op_obj.get("session"), 200);

@@ -9,7 +9,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, 
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 
 const { detectLocalAgents, discoverLocalModels, runLocalAgent } = await import('../cli/run-local.mjs')
 const { itemsFrom, slim, splitBack } = await import('../hooks/transcript.ts')
@@ -306,14 +306,36 @@ function openUri(uri) {
   }
 }
 
+function isAppRunning(kind) {
+  try {
+    if (process.platform === 'win32') {
+      const image = kind === 'antigravity' ? 'Antigravity.exe'
+        : kind === 'codex' ? 'Codex.exe'
+        : kind === 'cursor' ? 'Cursor.exe'
+        : kind === 'vscode' ? 'Code.exe'
+        : 'claude.exe'
+      const out = execFileSync('tasklist', ['/FI', `IMAGENAME eq ${image}`, '/NH'], { encoding: 'utf8', windowsHide: true })
+      return out.toLowerCase().includes(image.toLowerCase())
+    }
+    const name = kind === 'antigravity' ? 'Antigravity'
+      : kind === 'codex' ? 'Codex'
+      : kind === 'cursor' ? 'Cursor'
+      : kind === 'vscode' ? 'Code'
+      : 'Claude'
+    execFileSync('pgrep', ['-x', name], { stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+}
+
 function openDesktopApp(kind, opts = {}) {
   if (kind === 'antigravity') return openUri('antigravity://')
-  if (kind === 'codex' && opts.sessionId) return openUri(`codex://threads/${encodeURIComponent(opts.sessionId)}`)
-  if (kind === 'claude') {
-    const desktopId = typeof opts.desktopSessionId === 'string' && opts.desktopSessionId ? opts.desktopSessionId : ''
-    return openUri(desktopId ? `claude://claude.ai/epitaxy/${encodeURIComponent(desktopId)}` : 'claude://')
-  }
-  return openUri('claude://')
+  if (kind === 'codex') return openUri(opts.sessionId ? `codex://threads/${encodeURIComponent(opts.sessionId)}` : 'codex://')
+  if (kind === 'cursor') return openUri(opts.cwd ? `cursor://file/${encodeURI(opts.cwd.replace(/\\/g, '/'))}` : 'cursor://')
+  if (kind === 'vscode') return openUri(opts.cwd ? `vscode://file/${encodeURI(opts.cwd.replace(/\\/g, '/'))}` : 'vscode://')
+  const desktopId = typeof opts.desktopSessionId === 'string' && opts.desktopSessionId ? opts.desktopSessionId : ''
+  return openUri(desktopId ? `claude://claude.ai/epitaxy/${encodeURIComponent(desktopId)}` : 'claude://')
 }
 
 function findClaudeDesktopSession(cliSessionId) {
@@ -552,31 +574,34 @@ async function handleOp(raw, rev) {
     return
   }
   if (raw.op === 'open-session' && typeof raw.session === 'string' && raw.session) {
-    if (raw.isCli === true) return
+    if (raw.isCli === true) return { ok: true, launched: false, skipped: true }
     const id = raw.session.trim()
     const saved = (store.savedChats && store.savedChats[id]) || (store.agySessions && store.agySessions[id]) || {}
-    if (saved.isCli === true) return
+    if (saved.isCli === true) return { ok: true, launched: false, skipped: true }
     const isAgy = raw.hookControlled === true || raw.client === 'antigravity' || saved.hookControlled === true || existsSync(join(HOME, '.gemini', 'antigravity', 'brain', id))
-    if (isAgy) {
-      openDesktopApp('antigravity')
-      return
-    }
     const client = (typeof raw.client === 'string' && raw.client) || saved.client || ''
-    if (client === 'codex') {
-      openDesktopApp('codex', { sessionId: id })
-      return
+    const kind = isAgy ? 'antigravity'
+      : client === 'codex' ? 'codex'
+      : client === 'cursor' ? 'cursor'
+      : (client === 'claude-vscode' || client === 'vscode') ? 'vscode'
+      : 'claude'
+    const wasRunning = isAppRunning(kind)
+    const cwd = (typeof raw.cwd === 'string' && raw.cwd) || saved.cwd || ''
+    if (kind === 'claude') {
+      const desktop = findClaudeDesktopSession(id)
+      if (desktop && desktop.isArchived && desktop.path) {
+        try {
+          const obj = JSON.parse(readFileSync(desktop.path, 'utf8'))
+          obj.isArchived = false
+          writeFileSync(desktop.path, JSON.stringify(obj), 'utf8')
+        } catch {}
+      }
+      const desktopSessionId = (typeof raw.desktopSessionId === 'string' && raw.desktopSessionId) || saved.desktopSessionId || desktop?.desktopSessionId || ''
+      openDesktopApp('claude', { desktopSessionId, cwd })
+    } else {
+      openDesktopApp(kind, { sessionId: id, cwd })
     }
-    const desktop = findClaudeDesktopSession(id)
-    if (desktop && desktop.isArchived && desktop.path) {
-      try {
-        const obj = JSON.parse(readFileSync(desktop.path, 'utf8'))
-        obj.isArchived = false
-        writeFileSync(desktop.path, JSON.stringify(obj), 'utf8')
-      } catch {}
-    }
-    const desktopSessionId = (typeof raw.desktopSessionId === 'string' && raw.desktopSessionId) || saved.desktopSessionId || desktop?.desktopSessionId || ''
-    openDesktopApp('claude', { desktopSessionId })
-    return
+    return { ok: true, launched: !wasRunning }
   }
   if (raw.op === 'delete-chat' && typeof raw.session === 'string' && raw.session) {
     store = readStore()
@@ -842,6 +867,18 @@ const server = createServer((req, res) => {
     req.on('end', () => {
       try {
         const parsed = JSON.parse(body || '{}')
+        if (parsed.op && parsed.op.op === 'open-session') {
+          Promise.resolve(handleOp(parsed.op, parsed.rev))
+            .then(result => {
+              res.writeHead(200, { 'content-type': 'application/json' })
+              res.end(JSON.stringify(result || { ok: true, launched: false }))
+            })
+            .catch(() => {
+              res.writeHead(200, { 'content-type': 'application/json' })
+              res.end(JSON.stringify({ ok: false, launched: false }))
+            })
+          return
+        }
         // handleOp may await the agy-inject bridge (dock submit → live turn);
         // acknowledge right away and let delivery finish in the background.
         Promise.resolve(handleOp(parsed.op, parsed.rev)).catch(err => {
