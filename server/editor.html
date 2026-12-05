@@ -644,9 +644,19 @@
     line-height: 1.2;
     transform: translateY(-0.5px);
   }
-  .pill.clip .pill-t {
-    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
-    mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
+  .pill.clip { overflow: hidden; }
+  .pill.clip::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 28px;
+    border-radius: 0 999px 999px 0;
+    background: linear-gradient(to right, transparent, #232323 82%);
+    pointer-events: none;
+    opacity: 1;
+    transition: opacity 140ms ease 0ms;
   }
   .pill:hover {
     z-index: 30;
@@ -659,10 +669,9 @@
     max-width: var(--full, 360px);
     transition-delay: 400ms, 200ms, 200ms, 200ms;
   }
-  .pill.clip:hover .pill-t {
-    -webkit-mask-image: none;
-    mask-image: none;
-    transition: -webkit-mask-image 0ms linear 400ms, mask-image 0ms linear 400ms;
+  .pill.clip:hover::after {
+    opacity: 0;
+    transition: opacity 140ms ease 400ms;
   }
   .pill:active { transform: translate(-50%, -50%) scale(0.97); }
   .pill.ask { border-style: dashed; }
