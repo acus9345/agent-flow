@@ -1545,7 +1545,7 @@ const ADVISE_WHENS = [
 const INLINE_HEIGHT = 580
 
 let S = null                       // the latest state the mod pushed
-let flow = { nodes: [], edges: [], everyPrompt: false, squads: [] }
+let flow = { nodes: [], edges: [], everyPrompt: true, squads: [] }
 let selected = null
 let multi = new Set()               // cards picked together (right-drag a box, or Shift+click)
 let suppressMenu = false            // a right-drag selection ended: no context menu for it
@@ -4872,7 +4872,7 @@ el('every').addEventListener('click', e => {
   e.stopPropagation()
   openMenuAbove([
     [(flow.everyPrompt !== true ? '✓ ' : '') + 'On send (Enter here)', () => send({ op: 'every', on: false })],
-    [(flow.everyPrompt === true ? '✓ ' : '') + 'Every prompt you type', () => send({ op: 'every', on: true })],
+    [(flow.everyPrompt !== false ? '✓ ' : '') + 'Every prompt you type', () => send({ op: 'every', on: true })],
   ], el('every'))
 })
 // ------------------------------------------------------- files for the run
