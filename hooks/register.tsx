@@ -1821,6 +1821,10 @@ export const register: Register = on => {
     void ensureStarted($).then(() => checkIn($))
     const flow = await read($, flowAtom)
     if (claimedAt === 0 || flow.everyPrompt !== true || (!flow.auto && !flow.nodes.some(n => n.enabled))) return next(e)
+    const curRun = await read($, runAtom)
+    if (!curRun.isActive && Object.keys(curRun.steps).length > 0) {
+      await setRun($, () => emptyRun())
+    }
 
     return next({ ...e, context: [...(e.context ?? []), everyPromptContext(flow, autoTools($, sessionId))] })
   })

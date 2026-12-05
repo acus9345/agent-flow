@@ -219,21 +219,18 @@ fn refocus_window(window: &tao::window::Window) {
     use tao::platform::windows::WindowExtWindows;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow, SetWindowPos,
-        HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE,
+        BringWindowToTop, GetForegroundWindow, SetForegroundWindow, SetWindowPos,
+        HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
     };
     let hwnd = HWND(window.hwnd() as *mut core::ffi::c_void);
     unsafe {
-        let fg = GetForegroundWindow();
-        if fg != hwnd {
-            let mut fg_pid = 0u32;
-            let mut my_pid = 0u32;
-            let _ = GetWindowThreadProcessId(fg, Some(&mut fg_pid));
-            let _ = GetWindowThreadProcessId(hwnd, Some(&mut my_pid));
+        if GetForegroundWindow() != hwnd {
             // Briefly pulse TOPMOST -> NOTOPMOST so Windows brings Agent Flow back above
             // the session app without leaving it pinned always-on-top.
-            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-            let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+            let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+            let _ = BringWindowToTop(hwnd);
             let _ = SetForegroundWindow(hwnd);
         }
     }

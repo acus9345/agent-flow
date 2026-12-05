@@ -1,8 +1,13 @@
 # Changelog
 
-## [0.1.3] - 2026-12-04
+## [0.1.3] - 2026-12-05
 
-- Unify global select styling with crisp SVG chevron and baseline alignment, fix concentric participant pill insets, and restore port dots inside card edges.
+- Persist every session where `/agent-flow` was typed in the **Chats** sidebar so closed or hibernated sessions never disappear until explicitly deleted.
+- Click closed non-CLI sessions in the sidebar to open them via single-instance deep links (`claude://claude.ai/epitaxy/<id>`, `codex://threads/<id>`, `dsh://open?session=<id>`, `cursor://`, `zcode://`, `vscode://`, `opencode://`, `windsurf://`, `qoder://`, `kiro://`, `zed://`, `antigravity://`), keeping **Agent Flow** in front when switching sessions inside an already-running app while yielding focus when launching a closed app.
+- Embed the multi-size Agent Flow app icon (`icon.ico`) into both `agent-flow.exe` and `agent-flow-server.exe` plus matching window icon and browser favicon.
+- Fix camera fitting when switching between workflow charts (instant snap, dock-aware centering, empty-chart reset, wider zoom-out range) and set **On send** as the default trigger mode.
+- Refine **Auto + Every prompt** mode: ignore trivial 1–2 line edits/questions, reset stale step badges on new turns, and align `"On send"` vs `"Every prompt"` labels across Claude Code and Antigravity.
+- Polish node card & wire pill UI: unified global `<select>` styling, concentric participant pills, port dots inside card edges, and memoized wire pills with `200ms` highlight delay (no zoom) and `400ms` clipped-text expand delay.
 
 ## [0.1.2] - 2026-12-04
 

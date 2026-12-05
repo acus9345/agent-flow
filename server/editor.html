@@ -3827,8 +3827,8 @@ function renderChats() {
   const extHost = isExternalSession(v)
   el('task').placeholder = curSess && curSess.hookControlled
     ? (flow && flow.everyPrompt === true
-        ? 'Type in Antigravity (On send is active) — or queue a mid-turn follow-up here'
-        : 'Turn on "On send" and type in Antigravity — or queue a task for the next turn')
+        ? 'Type in Antigravity (Every prompt is active) — or queue a mid-turn follow-up here'
+        : 'Switch to "Every prompt" to run from Antigravity — or press Enter here')
     : extHost
       ? `Separate headless ${curSess.model} CLI run (type in ${curSess.model} directly to use that chat's history)`
       : 'Task, e.g. add a --verbose flag'
@@ -3886,8 +3886,9 @@ function viewChat(s) {
         // Keep Agent Flow in front when switching sessions inside an already-running app;
         // when actually launching a closed agent app (launched: true), let it come forward.
         if (res && res.launched === false && !res.skipped && window.__agentFlowApp && window.ipc) {
-          setTimeout(() => window.ipc.postMessage('refocus'), 220)
-          setTimeout(() => window.ipc.postMessage('refocus'), 520)
+          setTimeout(() => window.ipc.postMessage('refocus'), 250)
+          setTimeout(() => window.ipc.postMessage('refocus'), 600)
+          setTimeout(() => window.ipc.postMessage('refocus'), 1000)
         }
       })
       .catch(() => {})

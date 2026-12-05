@@ -421,7 +421,7 @@ export function everyPromptContext(flow: Flow, auto?: AutoTools): string {
     flow.auto === true && auto !== undefined && !flow.nodes.some(n => n.enabled && n.kind !== 'advisor' && n.kind !== 'report')
       ? PROGRESS
       : workflowText(flow, auto?.runnerCli)
-  return `The person's agent-flow workflow is switched on for every prompt. If this prompt asks for code to be written or changed, carry it out through the workflow below, the prompt being the task. For a question, a chat or anything else, ignore the workflow.
+  return `The person's agent-flow workflow is switched on for every prompt. If this prompt is a substantive multi-step coding task (new feature, multi-file change, debugging, or review), carry it out through the workflow below, the prompt being the task. For questions, casual chat, or trivial 1-2 line edits/follow-ups, ignore the workflow and handle it directly without reshaping the canvas or spawning subagents.
 ${autoBlock}
 ${body}`
 }

@@ -5,7 +5,7 @@
 // Responsibilities:
 // 1. Registers the real open Antigravity conversation (UUID, folder, model, title,
 //    and transcriptPath) into Agent Flow's live Chats list via POST /api/hello.
-// 2. When Agent Flow's "On send" (everyPrompt) is ON for this chat, injects the live
+// 2. When Agent Flow's "Every prompt" (everyPrompt) is ON for this chat, injects the live
 //    workflow + Auto-mode + model-roster context directly into this Antigravity chat
 //    on PreInvocation (once per user prompt).
 // 3. When the user types /agent-flow in Antigravity, claims this chat, switches the
@@ -211,7 +211,7 @@ function buildWorkflowSummary(flow, chatId) {
 }
 
 function buildEveryPromptContext(flow, chatId) {
-  return `The user's Agent Flow workflow is turned ON for every prompt ("On send") in this Antigravity chat. If this prompt asks for code/files to be created, edited, debugged, or reviewed, execute it through the workflow below (treating the user's message as the task). For a simple question or casual chat, ignore the workflow.\n\n${buildWorkflowSummary(flow, chatId)}`
+  return `The user's Agent Flow workflow is set to "Every prompt" in this Antigravity chat. If this prompt is a substantive multi-step task (new feature, multi-file change, debugging, or review), execute it through the workflow below (treating the user's message as the task). For simple questions, casual chat, or trivial 1-2 line tweaks/follow-ups, ignore the workflow and answer or edit directly without reshaping the canvas or spawning subagents.\n\n${buildWorkflowSummary(flow, chatId)}`
 }
 
 function buildRunPrompt(flow, chatId, task) {
@@ -449,11 +449,12 @@ async function main() {
       const runMatch = /^run\s+([\s\S]+)$/i.exec(slashArgs)
       const msg = runMatch
         ? buildRunPrompt(flow, conversationId, runMatch[1])
-        : `${antigravityRuntimeNote(conversationId)}\n\nThe user typed \`/agent-flow\`. Agent Flow is now attached to this Antigravity chat (\`${conversationId}\`) and opened at http://127.0.0.1:${cfg.port}. Briefly confirm it is connected (and mention their current workflow mode: ${flow.auto ? 'Auto' : 'Workflow'}, On send: ${flow.everyPrompt ? 'on' : 'off'}).`
+        : `${antigravityRuntimeNote(conversationId)}\n\nThe user typed \`/agent-flow\`. Agent Flow is now attached to this Antigravity chat (\`${conversationId}\`) and opened at http://127.0.0.1:${cfg.port}. Briefly confirm it is connected (and mention their current workflow mode: ${flow.auto ? 'Auto' : 'Workflow'}, trigger: ${flow.everyPrompt ? 'Every prompt' : 'On send'}).`
       injectSteps.push({ systemMessage: { systemMessage: msg } })
       hookState[conversationId] = { turnOpen: true, lastInput: userText, lastAt: now }
       writeJson(STATE_FILE, hookState)
     } else if (claimed > 0 && flow.everyPrompt === true && isFreshTurn && queuedRuns.length === 0) {
+      await postOp(cfg, { op: 'reset-run', session: conversationId })
       const ctx = buildEveryPromptContext(flow, conversationId)
       injectSteps.push({ systemMessage: { systemMessage: ctx } })
       hookState[conversationId] = { turnOpen: true, lastInput: userText, lastAt: now }

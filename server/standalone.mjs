@@ -577,6 +577,15 @@ function broadcast() {
 async function handleOp(raw, rev) {
   appliedRev = Math.max(appliedRev, Number(rev) || 0)
   if (!raw || typeof raw !== 'object') return
+  if (raw.op === 'reset-run') {
+    const chat = typeof raw.session === 'string' && raw.session ? raw.session : viewing
+    const cur = runs.get(chat)
+    if (cur && !cur.isActive && Object.keys(cur.steps || {}).length > 0) {
+      runs.set(chat, emptyRun())
+      broadcast()
+    }
+    return
+  }
   if (raw.op === 'progress') {
     const from = typeof raw.from === 'string' && raw.from ? raw.from : viewing
     const status = STATUSES.includes(raw.status) ? raw.status : ''
