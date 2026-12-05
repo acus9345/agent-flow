@@ -664,7 +664,7 @@ async function handleOp(raw, rev) {
 function launchWindow(url) {
   const exe = join(ROOT, 'app', 'bin', 'agent-flow.exe')
   if (process.platform === 'win32' && existsSync(exe)) {
-    const child = spawn(exe, [url], { detached: true, stdio: 'ignore', windowsHide: true })
+    const child = spawn(exe, [], { detached: true, stdio: 'ignore', windowsHide: false })
     child.unref()
     return
   }
