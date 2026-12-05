@@ -209,7 +209,7 @@ function buildStandaloneRunPrompt(flow, chatId, task, from = '') {
  * which case callers fall back to the queue/direct path.
  */
 const AGY_BRIDGE = process.env.AGY_BRIDGE_URL || 'http://127.0.0.1:9334'
-async function deliverViaBridge(chatId, text) {
+async function deliverViaBridge(chatId, text, { workflow = false } = {}) {
   if (!chatId || !text) return false
   if (process.env.AGY_DISABLE_BRIDGE === '1') return false
   try {
@@ -218,7 +218,7 @@ async function deliverViaBridge(chatId, text) {
     const res = await fetch(`${AGY_BRIDGE}/session/${encodeURIComponent(chatId)}/prompt`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ prompt: text }),
+      body: JSON.stringify({ prompt: text, workflow }),
       signal: AbortSignal.timeout(15000),
     })
     if (!res.ok) return false
@@ -616,6 +616,28 @@ const server = createServer((req, res) => {
     res.writeHead(204)
     res.end()
     setTimeout(() => process.exit(0), 50)
+    return
+  }
+  // agy-inject: hand a dock submission to the Antigravity conversation. Same
+  // contract as the Rust server's route, so either server can serve the page.
+  if (u.pathname === '/api/agy' && req.method === 'POST') {
+    let body = ''
+    req.setEncoding('utf8')
+    req.on('data', (chunk) => { body += chunk })
+    req.on('end', async () => {
+      let chat = ''
+      let text = ''
+      let workflow = false
+      try {
+        const parsed = JSON.parse(body || '{}')
+        chat = typeof parsed.chat === 'string' ? parsed.chat : ''
+        text = typeof parsed.text === 'string' ? parsed.text : ''
+        workflow = parsed.workflow === true
+      } catch { }
+      const ok = Boolean(chat.trim() && text.trim()) && await deliverViaBridge(chat, text, { workflow })
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok }))
+    })
     return
   }
   if (u.pathname === '/api/op' && req.method === 'POST') {

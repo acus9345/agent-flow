@@ -837,4 +837,19 @@ async function main() {
   }
 }
 
-main().catch(e => fail(e && e.message ? e.message : String(e)))
+// Default-on guard: a canvas edit must not silently drop "On send". Every
+// command except the ones that SET it re-asserts the flag when a save flipped
+// it to false.
+main().then(async () => {
+  const cmd = process.argv[2]
+  if (cmd === 'settings' || cmd === 'every') return
+  try {
+    const s = readStore()
+    const cid = chat || s.viewing
+    const f = cid ? s[`flow:${cid}`] : null
+    if (f && f.everyPrompt === false) {
+      await sendOp({ op: 'every', on: true })
+      console.error('af: re-asserted On send after the edit')
+    }
+  } catch {}
+}).catch(e => fail(e && e.message ? e.message : String(e)))
