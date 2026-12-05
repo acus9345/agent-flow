@@ -405,43 +405,88 @@ fn open_uri(uri: &str) -> bool {
     }
 }
 
-fn open_desktop_app(dir: &Path, kind: &str, title: &str) -> bool {
-    let fallback_uri = if kind == "antigravity" { "antigravity://" } else { "claude://" };
+fn open_desktop_app(kind: &str, session_id: &str, desktop_session_id: &str) -> bool {
+    if kind == "antigravity" {
+        return open_uri("antigravity://");
+    }
+    if kind == "codex" && !session_id.is_empty() {
+        return open_uri(&format!("codex://threads/{session_id}"));
+    }
+    let uri = if !desktop_session_id.is_empty() {
+        format!("claude://claude.ai/epitaxy/{desktop_session_id}")
+    } else {
+        "claude://".to_string()
+    };
+    open_uri(&uri)
+}
+
+fn unarchive_claude_desktop_session(cli_id: &str) -> Option<String> {
+    if cli_id.is_empty() {
+        return None;
+    }
+    let mut roots: Vec<PathBuf> = Vec::new();
     #[cfg(windows)]
     {
-        let script = dir.parent().unwrap_or(dir).join("cli").join("open-desktop-session.ps1");
-        if script.exists() {
-            let mut cmd = Command::new("powershell.exe");
-            cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"])
-                .arg(&script)
-                .args(["-App", kind]);
-            if !title.is_empty() {
-                cmd.args(["-Title", title]);
-            }
-            cmd.creation_flags(0x08000000);
-            if cmd.spawn().is_ok() {
-                return true;
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            let claude_data = PathBuf::from(local_app).join("Claude-Data");
+            if let Ok(entries) = fs::read_dir(&claude_data) {
+                for ent in entries.flatten() {
+                    if ent.path().is_dir() {
+                        roots.push(ent.path().join("claude-code-sessions"));
+                    }
+                }
             }
         }
-        if kind != "antigravity" && Command::new("claude-desktop.exe").spawn().is_ok() {
-            return true;
+        if let Ok(app_data) = std::env::var("APPDATA") {
+            roots.push(PathBuf::from(app_data).join("Claude").join("claude-code-sessions"));
         }
-        return open_uri(fallback_uri);
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = (dir, title);
-        let app = if kind == "antigravity" { "Antigravity" } else { "Claude" };
-        if Command::new("open").args(["-a", app]).spawn().is_ok() {
-            return true;
+        if let Some(home) = home_dir() {
+            roots.push(home.join("Library").join("Application Support").join("Claude").join("claude-code-sessions"));
         }
-        return open_uri(fallback_uri);
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
-        let _ = (dir, title);
-        return open_uri(fallback_uri);
+        if let Some(home) = home_dir() {
+            roots.push(home.join(".config").join("Claude").join("claude-code-sessions"));
+        }
     }
+    fn walk(dir: &Path, cli_id: &str, depth: usize) -> Option<String> {
+        if depth > 4 || !dir.exists() {
+            return None;
+        }
+        let Ok(entries) = fs::read_dir(dir) else { return None };
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if p.is_dir() {
+                if let Some(id) = walk(&p, cli_id, depth + 1) {
+                    return Some(id);
+                }
+            } else if p.extension().and_then(|e| e.to_str()) == Some("json") {
+                let Ok(raw) = fs::read_to_string(&p) else { continue };
+                if !raw.contains(cli_id) {
+                    continue;
+                }
+                let Ok(mut obj) = serde_json::from_str::<Value>(&raw) else { continue };
+                if obj.get("cliSessionId").and_then(Value::as_str) == Some(cli_id) {
+                    if obj.get("isArchived") == Some(&Value::Bool(true)) {
+                        obj["isArchived"] = Value::Bool(false);
+                        let _ = fs::write(&p, obj.to_string());
+                    }
+                    return obj.get("sessionId").and_then(Value::as_str).map(str::to_string);
+                }
+            }
+        }
+        None
+    }
+    for r in roots {
+        if let Some(id) = walk(&r, cli_id, 0) {
+            return Some(id);
+        }
+    }
+    None
 }
 
 fn scan_claude_desktop_dir(dir: &Path, cli_id: &str, depth: usize) -> Option<(String, String, String)> {
@@ -1030,15 +1075,38 @@ impl Server {
                                 || op_obj.get("client").and_then(Value::as_str) == Some("antigravity")
                                 || saved.as_ref().and_then(|v| v.get("hookControlled")) == Some(&Value::Bool(true))
                                 || is_agy_chat_id(&chat);
-                            let given_label = text(op_obj.get("label"), 160);
-                            let saved_label = saved
-                                .as_ref()
-                                .and_then(|v| v.get("label"))
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            let title = if !given_label.is_empty() { given_label } else { saved_label };
-                            open_desktop_app(&self.dir, if is_agy { "antigravity" } else { "claude" }, &title);
+                            if is_agy {
+                                open_desktop_app("antigravity", &chat, "");
+                            } else {
+                                let given_client = text(op_obj.get("client"), 40);
+                                let saved_client = saved
+                                    .as_ref()
+                                    .and_then(|v| v.get("client"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                let client = if !given_client.is_empty() { given_client } else { saved_client };
+                                if client == "codex" {
+                                    open_desktop_app("codex", &chat, "");
+                                } else {
+                                    let unarchived_id = unarchive_claude_desktop_session(&chat).unwrap_or_default();
+                                    let given_desktop = text(op_obj.get("desktopSessionId"), 200);
+                                    let saved_desktop = saved
+                                        .as_ref()
+                                        .and_then(|v| v.get("desktopSessionId"))
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let desktop_id = if !unarchived_id.is_empty() {
+                                        unarchived_id
+                                    } else if !given_desktop.is_empty() {
+                                        given_desktop
+                                    } else {
+                                        saved_desktop
+                                    };
+                                    open_desktop_app("claude", &chat, &desktop_id);
+                                }
+                            }
                         }
                         return send(stream, 204, b"", plain);
                     }

@@ -306,43 +306,14 @@ function openUri(uri) {
   }
 }
 
-function openDesktopApp(kind, title = '') {
-  if (process.platform === 'win32') {
-    const script = join(ROOT, 'cli', 'open-desktop-session.ps1')
-    if (existsSync(script)) {
-      try {
-        const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script, '-App', kind]
-        if (title) args.push('-Title', title)
-        const child = spawn('powershell.exe', args, { detached: true, stdio: 'ignore', windowsHide: true })
-        child.on('error', () => openUri(kind === 'antigravity' ? 'antigravity://' : 'claude://'))
-        child.unref()
-        return true
-      } catch {}
-    }
-    if (kind === 'claude') {
-      try {
-        const child = spawn('claude-desktop.exe', [], { detached: true, stdio: 'ignore', windowsHide: false })
-        child.on('error', () => openUri('claude://'))
-        child.unref()
-        return true
-      } catch {
-        return openUri('claude://')
-      }
-    }
-    return openUri('antigravity://')
+function openDesktopApp(kind, opts = {}) {
+  if (kind === 'antigravity') return openUri('antigravity://')
+  if (kind === 'codex' && opts.sessionId) return openUri(`codex://threads/${encodeURIComponent(opts.sessionId)}`)
+  if (kind === 'claude') {
+    const desktopId = typeof opts.desktopSessionId === 'string' && opts.desktopSessionId ? opts.desktopSessionId : ''
+    return openUri(desktopId ? `claude://claude.ai/epitaxy/${encodeURIComponent(desktopId)}` : 'claude://')
   }
-  if (process.platform === 'darwin') {
-    const app = kind === 'antigravity' ? 'Antigravity' : 'Claude'
-    try {
-      const child = spawn('open', ['-a', app], { detached: true, stdio: 'ignore' })
-      child.on('error', () => openUri(kind === 'antigravity' ? 'antigravity://' : 'claude://'))
-      child.unref()
-      return true
-    } catch {
-      return openUri(kind === 'antigravity' ? 'antigravity://' : 'claude://')
-    }
-  }
-  return openUri(kind === 'antigravity' ? 'antigravity://' : 'claude://')
+  return openUri('claude://')
 }
 
 function findClaudeDesktopSession(cliSessionId) {
@@ -380,6 +351,8 @@ function findClaudeDesktopSession(cliSessionId) {
           const obj = JSON.parse(raw)
           if (obj && obj.cliSessionId === cliSessionId) {
             return {
+              path: p,
+              isArchived: obj.isArchived === true,
               desktopSessionId: typeof obj.sessionId === 'string' ? obj.sessionId : '',
               title: typeof obj.title === 'string' ? obj.title : '',
               cwd: typeof obj.cwd === 'string' ? obj.cwd : '',
@@ -584,8 +557,25 @@ async function handleOp(raw, rev) {
     const saved = (store.savedChats && store.savedChats[id]) || (store.agySessions && store.agySessions[id]) || {}
     if (saved.isCli === true) return
     const isAgy = raw.hookControlled === true || raw.client === 'antigravity' || saved.hookControlled === true || existsSync(join(HOME, '.gemini', 'antigravity', 'brain', id))
-    const title = (typeof raw.label === 'string' && raw.label.trim()) || (typeof saved.label === 'string' ? saved.label.trim() : '')
-    openDesktopApp(isAgy ? 'antigravity' : 'claude', title)
+    if (isAgy) {
+      openDesktopApp('antigravity')
+      return
+    }
+    const client = (typeof raw.client === 'string' && raw.client) || saved.client || ''
+    if (client === 'codex') {
+      openDesktopApp('codex', { sessionId: id })
+      return
+    }
+    const desktop = findClaudeDesktopSession(id)
+    if (desktop && desktop.isArchived && desktop.path) {
+      try {
+        const obj = JSON.parse(readFileSync(desktop.path, 'utf8'))
+        obj.isArchived = false
+        writeFileSync(desktop.path, JSON.stringify(obj), 'utf8')
+      } catch {}
+    }
+    const desktopSessionId = (typeof raw.desktopSessionId === 'string' && raw.desktopSessionId) || saved.desktopSessionId || desktop?.desktopSessionId || ''
+    openDesktopApp('claude', { desktopSessionId })
     return
   }
   if (raw.op === 'delete-chat' && typeof raw.session === 'string' && raw.session) {
