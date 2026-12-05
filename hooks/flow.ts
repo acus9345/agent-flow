@@ -202,6 +202,7 @@ export const SQUAD_TEMPLATES: readonly { id: string; label: string; make: () => 
 export function defaultFlow(): Flow {
   return {
     everyPrompt: false,
+    auto: true,
     squads: [exampleSquad(), coreTeam()],
     checkpoint: false,
     nodes: [
@@ -570,7 +571,7 @@ export function normalizeFlow(stored: unknown): Flow {
     everyPrompt: bool(stored.everyPrompt, false),
     squads,
     checkpoint: bool(stored.checkpoint, false),
-    ...(bool(stored.auto, false) ? { auto: true } : {}),
+    auto: bool(stored.auto, true),
     ...(stored.tailorHandoff === false ? { tailorHandoff: false } : {}),
     ...(extraModels.length > 0 ? { extraModels } : {}),
     ...memoryFrom(stored.memory),
@@ -966,15 +967,13 @@ export function applyOp(flow: Flow, op: FlowOp): { flow: Flow; added?: string } 
       return { flow: autoLayout(flow) }
     case 'reset':
       // The squads are the person's: a reset of the steps keeps them.
-      return { flow: { ...defaultFlow(), everyPrompt: flow.everyPrompt, squads: flow.squads, checkpoint: flow.checkpoint, ...(flow.auto ? { auto: true } : {}), ...(flow.tailorHandoff === false ? { tailorHandoff: false } : {}), ...(flow.extraModels?.length ? { extraModels: flow.extraModels } : {}), ...(flow.memory ? { memory: flow.memory } : {}), ...(flow.library ? { library: flow.library } : {}) } }
+      return { flow: { ...defaultFlow(), everyPrompt: flow.everyPrompt, squads: flow.squads, checkpoint: flow.checkpoint, auto: flow.auto !== false, ...(flow.tailorHandoff === false ? { tailorHandoff: false } : {}), ...(flow.extraModels?.length ? { extraModels: flow.extraModels } : {}), ...(flow.memory ? { memory: flow.memory } : {}), ...(flow.library ? { library: flow.library } : {}) } }
     case 'every':
       return { flow: { ...flow, everyPrompt: op.on } }
     case 'checkpoint':
       return { flow: { ...flow, checkpoint: op.on } }
-    case 'auto': {
-      const { auto: _was, ...rest } = flow
-      return { flow: op.on ? { ...rest, auto: true } : rest }
-    }
+    case 'auto':
+      return { flow: { ...flow, auto: op.on } }
     case 'tailor-handoff': {
       const { tailorHandoff: _was, ...rest } = flow
       return { flow: op.on ? rest : { ...rest, tailorHandoff: false } }

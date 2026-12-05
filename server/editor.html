@@ -1545,7 +1545,7 @@ const ADVISE_WHENS = [
 const INLINE_HEIGHT = 580
 
 let S = null                       // the latest state the mod pushed
-let flow = { nodes: [], edges: [], everyPrompt: true, squads: [] }
+let flow = { nodes: [], edges: [], everyPrompt: false, auto: true, squads: [] }
 let selected = null
 let multi = new Set()               // cards picked together (right-drag a box, or Shift+click)
 let suppressMenu = false            // a right-drag selection ended: no context menu for it
@@ -2399,8 +2399,9 @@ function renderTop() {
   el('back').disabled = !(S && S.history && S.history.back)
   el('fwd').disabled = !(S && S.history && S.history.forward)
   ev.title = isEvery ? 'Runs on every prompt you type' : 'Runs when you press Enter here'
-  chipText(el('mode'), flow.auto ? 'Auto' : 'Workflow')
-  el('mode').classList.toggle('on', !!flow.auto)
+  const isAuto = flow.auto !== false
+  chipText(el('mode'), isAuto ? 'Auto' : 'Workflow')
+  el('mode').classList.toggle('on', isAuto)
   if (el('modepop').style.display === 'block' && el('modepop').dataset.for !== 'to') fillMode()
   if (S && S.run && S.run.checkpoint) el('statusText').title = 'Checkpoint ' + S.run.checkpoint.slice(0, 10) + ': git reset --hard ' + S.run.checkpoint
   if (traceFor) renderTrace()
@@ -4841,12 +4842,12 @@ function fillMode() {
   box.innerHTML = '<div class="mh">Mode</div>'
   for (const [on, name, text] of MODES) {
     const b = document.createElement('button')
-    b.className = 'flat mrow' + (!!flow.auto === on ? ' cur' : '')
+    b.className = 'flat mrow' + ((flow.auto !== false) === on ? ' cur' : '')
     b.innerHTML = '<span class="mn"></span><span class="md"></span><svg class="mk" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"/></svg>'
     b.querySelector('.mn').textContent = name
     b.querySelector('.md').textContent = text
     b.addEventListener('click', () => {
-      if (!!flow.auto !== on) { flow.auto = on; send({ op: 'auto', on }); renderTop() }
+      if ((flow.auto !== false) !== on) { flow.auto = on; send({ op: 'auto', on }); renderTop() }
       closeMode()
     })
     box.appendChild(b)
