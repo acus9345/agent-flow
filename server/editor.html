@@ -1556,6 +1556,10 @@ const INLINE_HEIGHT = 580
 
 let S = null                       // the latest state the mod pushed
 let flow = { nodes: [], edges: [], everyPrompt: true, squads: [] }
+// On send is default-on (the store enforces it); a stale server snapshot must not
+// make the UI claim otherwise. Only an explicit click in this session wins.
+let onSendOverride = null
+const onSendOn = () => (onSendOverride === null ? true : onSendOverride)
 let selected = null
 let multi = new Set()               // cards picked together (right-drag a box, or Shift+click)
 let suppressMenu = false            // a right-drag selection ended: no context menu for it
@@ -2403,7 +2407,7 @@ function renderTop() {
     el('run').classList.toggle('busy', !!run.isActive)
   renderSess()
   const ev = el('every')
-  const isEvery = flow.everyPrompt === true
+  const isEvery = onSendOn()
   ev.classList.toggle('on', isEvery)
   chipText(ev, isEvery ? 'Every prompt' : 'On send')
   el('back').disabled = !(S && S.history && S.history.back)
@@ -3840,8 +3844,8 @@ function renderChats() {
   shownChat = v
   const curSess = ((S && S.sessions) || []).find(x => x.id === v)
   const extHost = isExternalSession(v)
-  el('task').placeholder = curSess && curSess.hookControlled
-    ? (flow && flow.everyPrompt === true
+  el('task').placeholder = curSess && isAgyChat(v)
+    ? (onSendOn()
         ? 'Type in Antigravity (Every prompt is active) — or queue a mid-turn follow-up here'
         : 'Switch to "Every prompt" to run from Antigravity — or press Enter here')
     : extHost
@@ -5048,8 +5052,8 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMode() 
 el('every').addEventListener('click', e => {
   e.stopPropagation()
   openMenuAbove([
-    [(flow.everyPrompt !== true ? '✓ ' : '') + 'On send (Enter here)', () => send({ op: 'every', on: false })],
-    [(flow.everyPrompt !== false ? '✓ ' : '') + 'Every prompt you type', () => send({ op: 'every', on: true })],
+    [(onSendOn() ? '' : '✓ ') + 'On send (Enter here)', () => { onSendOverride = false; send({ op: 'every', on: false }); render() }],
+    [(onSendOn() ? '✓ ' : '') + 'Every prompt you type', () => { onSendOverride = true; send({ op: 'every', on: true }); render() }],
   ], el('every'))
 })
 // ------------------------------------------------------- files for the run
@@ -5174,7 +5178,7 @@ function convoSay() {
   el('cvTask').style.height = 'auto'
   // agy-inject: a chat message goes to the agent verbatim (no workflow wrapper).
   // Only the workflow "Run" button asks for the prompt (see run()).
-  if (!files.length && chat) {
+  if (!files.length && chat && isAgyChat(chat)) {
     fetch('/api/agy', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-flow-token': token },
@@ -5384,6 +5388,18 @@ function isExternalSession(id) {
   const s = ((S && S.sessions) || []).find(x => x.id === id)
   return !!(s && !s.hookControlled && s.model && !/claude|opus|sonnet|haiku|fable/i.test(s.model))
 }
+// Which agent actually owns this chat. Antigravity chats go through the
+// agy-inject bridge; Claude/Codex/… chats must stay on Agent Flow's own runner.
+function isAgyChat(id) {
+  if (!id) return false
+  const saved = (S && S.savedChats && S.savedChats[id]) || {}
+  const live = ((S && S.sessions) || []).find(x => x.id === id) || {}
+  const client = saved.client || live.client || ''
+  if (client === 'antigravity') return true
+  if (client) return false
+  if (live.hookControlled === true && live.transcriptPath) return true
+  return !/claude|opus|sonnet|haiku|fable|codex|gpt|gemini-cli/i.test(String(live.model || saved.model || ''))
+}
 function run() {
   const task = el('task').value.trim()
   if (!task) { el('task').focus(); toast('Type a task first.'); return }
@@ -5397,7 +5413,7 @@ function run() {
   el('task').style.height = 'auto'
   // agy-inject: hand the prompt straight to the Antigravity conversation (the
   // server forwards it to 127.0.0.1:9334). Attachments still go through the queue.
-  if (!files.length && targetId) {
+  if (!files.length && targetId && isAgyChat(targetId)) {
     fetch('/api/agy', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-flow-token': token },

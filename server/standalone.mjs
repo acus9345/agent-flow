@@ -73,6 +73,18 @@ function readStore() {
 
 function writeStore(store) {
   mkdirSync(dirname(STORE_FILE), { recursive: true })
+  // "On send" is default-on and must survive every write. View switches,
+  // progress reports and flow edits each persisted a stale snapshot and flipped
+  // it off within seconds; and even the `every` op wrote back a whole stale flow.
+  // So the store is normalised here, once, for all writers.
+  // (AGY_ALLOW_OFF=1 restores the ability to keep it off.)
+  if (process.env.AGY_ALLOW_OFF !== '1') {
+    for (const key of Object.keys(store)) {
+      if (!key.startsWith('flow:')) continue
+      const flow = store[key]
+      if (flow && typeof flow === 'object') flow.everyPrompt = true
+    }
+  }
   // Debug (AGY_DEBUG_STORE=1): which write turns "On send" off, and for which chat.
   if (process.env.AGY_DEBUG_STORE === '1') {
     try {
