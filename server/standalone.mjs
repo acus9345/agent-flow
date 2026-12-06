@@ -262,8 +262,10 @@ function ownerRunnerOf(chatId) {
   if (client === 'opencode') return 'opencode'
   if (client === 'cursor') return 'cursor'
   if (client === 'zcode') return 'zcode'
-  if (client.includes('claude') || client.includes('cli') || client.startsWith('sdk')) return 'claude'
-  return 'claude'
+  // An empty client is not Claude's: ownerClientOf already names Claude chats from their transcript.
+  if (client.includes('claude') || client === 'cli' || client.startsWith('sdk')) return 'claude'
+  // Another agent this server has no runner for (gemini-cli, qwen-cli, ...): none.
+  return ''
 }
 async function deliverViaBridge(chatId, text, { workflow = false } = {}) {
   if (!chatId || !text) return { ok: false, status: 400 }
@@ -290,11 +292,16 @@ async function deliverViaBridge(chatId, text, { workflow = false } = {}) {
 function runDirectFallback(chatId, item) {
   const agents = detectLocalAgents()
   const preferred = ownerRunnerOf(chatId)
+  if (preferred === '') {
+    // Running it in some other agent would start an unrelated conversation.
+    runs.set(chatId, markRun(runs.get(chatId) ?? emptyRun(), 'failed', `Can't deliver to this chat: its agent (${ownerClientOf(chatId) || 'unknown'}) has no local runner here. Open the chat and send it there.`))
+    broadcast()
+    return
+  }
+  // Only the chat's own agent: another agent's CLI would answer in an unrelated conversation.
   const ready = agents.find(a => a.id === preferred && a.headless)
-    || agents.find(a => a.headless && ['claude', 'codex'].includes(a.id))
-    || agents.find(a => a.headless)
   if (!ready) {
-    runs.set(chatId, markRun(runs.get(chatId) ?? emptyRun(), 'failed', `No headless ${preferred || 'local'} coding agent CLI found on PATH.`))
+    runs.set(chatId, markRun(runs.get(chatId) ?? emptyRun(), 'failed', `Can't deliver to this chat: no headless ${preferred} CLI found on PATH. Open the chat and send it there.`))
     broadcast()
     return
   }
@@ -306,7 +313,8 @@ function runDirectFallback(chatId, item) {
     prompt: item.text,
     model: item.model || '',
     effort: item.effort || '',
-    conversationId: ready.id === 'antigravity' || ready.id === 'claude' ? chatId : '',
+    // Resume only the chat's own agent: a fallback runner must never resume another agent's id.
+    conversationId: ready.id === preferred && (ready.id === 'antigravity' || ready.id === 'claude') ? chatId : '',
     cwd: existsSync(targetCwd) ? targetCwd : process.cwd(),
   }).then(res => {
     const reply = (res.stdout || res.stderr || '').trim()
@@ -556,7 +564,8 @@ function enrichSavedChat(id, base, claimedAt) {
     if (!prev.cwd && cached.tr.cwd) prev.cwd = cached.tr.cwd
     if (!prev.transcriptPath && cached.tr.transcriptPath) prev.transcriptPath = cached.tr.transcriptPath
     if (prev.isCli === undefined && cached.tr.entrypoint) prev.isCli = cached.tr.entrypoint === 'cli'
-    if (!prev.client && cached.tr.entrypoint) prev.client = cached.tr.entrypoint
+    // A Claude Code transcript makes it a Claude chat even when an older one names no entrypoint.
+    if (!prev.client) prev.client = cached.tr.entrypoint || 'cli'
   }
   if (prev.isCli === undefined) prev.isCli = false
   return prev

@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [0.1.12] - 2026-12-06
+
+- Only Claude Code chats are resumed with `claude --resume`: the check matched any client name containing `cli` (such as `gemini-cli`), so a run or message for another agent's chat could start Claude on that chat's id. It now matches Claude's own client names only (`hooks/register.tsx`, `app/src/server.rs`, `server/standalone.mjs`). In the standalone server, a chat of an agent with no local runner now fails with a clear note instead of falling back to Claude, and a chat is only ever run by its own agent's CLI, never by another agent's in an unrelated conversation (`server/standalone.mjs`). A chat saved with no client name counts as Claude's only when a Claude Code transcript exists for it (`hooks/register.tsx`, `app/src/server.rs`, `server/standalone.mjs`), and the MCP server now says which agent owns each chat it registers (`server/mcp-server.mjs`).
+- A run sent to an agent the MCP server has no local runner for fails with a clear note instead of running on Claude (`server/mcp-server.mjs`).
+- The local runner's `claude` invocation also ends its options with `--` and runs without the parent session's markers (`cli/run-local.mjs`).
+- `claude --resume` calls end their options with `--`, so a message starting with `-` is never read as a flag; `--model` / `--effort` come before it (`hooks/register.tsx`, `app/src/server.rs`).
+- A resume that fails or times out marks that chat's run as failed instead of leaving it on "Running via claude --resume…" (`hooks/register.tsx`).
+- The Rust server's Messages `say` path keeps attachments and the chosen agent, like the standalone server, and its temp files are unique per call (`app/src/server.rs`).
+
 ## [0.1.11] - 2026-12-06
 
 - A task sent from the app's task bar now starts in Claude Desktop by itself. When a user skill named `agent-flow` owns `/agent-flow`, the mod's own command registration is refused; that error used to stop the mod at startup, so the timer that picks up runs never started and a run waited until the person typed in Claude Desktop. The refusal is now ignored, and runs arrive as the person's own message (`asUser`), so the main agent takes them as a request (`hooks/register.tsx`).

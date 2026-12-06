@@ -351,10 +351,12 @@ function buildInvocation(info, { prompt, model, effort, readOnly, conversationId
     case 'claude': {
       const args = []
       if (uuidOk) args.push('--resume', String(conversationId).trim())
-      args.push('-p', prompt)
+      args.push('-p')
       if (m) args.push('--model', m)
       if (e) args.push('--effort', e)
       if (readOnly) args.push('--permission-mode', 'plan')
+      // `--` ends the options, so a prompt starting with `-` is never read as a flag.
+      args.push('--', prompt)
       return { command: info.path, args, stdin: '' }
     }
     case 'codex': {
@@ -503,8 +505,13 @@ export async function runLocalAgent({ runner = 'claude', prompt = '', system = '
       return Promise.resolve({ ok: false, code: 1, stdout: '', stderr: err instanceof Error ? err.message : String(err) })
     }
     return new Promise(resolve => {
+      // A claude started from inside a Claude Code session would take itself for a
+      // nested session and refuse: it runs with the session's markers taken out.
+      const env = { ...process.env }
+      if (info.id === 'claude') for (const k of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS']) delete env[k]
       const child = spawn(inv.command, inv.args, {
         cwd,
+        env,
         detached: !IS_WIN,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,

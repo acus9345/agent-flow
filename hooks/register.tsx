@@ -433,6 +433,12 @@ async function transcriptOf($: $, chat: string): Promise<string> {
   return ''
 }
 
+/** Whether a chat has a Claude Code transcript (under a projects folder), so it is Claude's own. */
+async function hasClaudeTranscript($: $, chat: string): Promise<boolean> {
+  const path = (await transcriptOf($, chat).catch(() => '')).replace(/\\/g, '/')
+  return path.endsWith(`/${chat}.jsonl`) && path.includes('/.claude/projects/')
+}
+
 async function readText($: $, path: string, offset: number, length: number): Promise<string> {
   return length <= 0 ? '' : String(await $.fs.read(path, { offset, length }))
 }
@@ -1073,24 +1079,34 @@ async function runIn($: $, task: string, targets: { id: string; model: string; e
       const savedAll = await $.store.get(STORE_SAVED_CHATS).catch(() => undefined)
       const meta = isRecord(savedAll) && isRecord(savedAll[t.id]) ? (savedAll[t.id] as Record<string, unknown>) : {}
       const client = str(meta.client, 40).toLowerCase()
-      const isClaude = client === '' || client.includes('claude') || client.includes('cli') || client.startsWith('sdk')
+      // Only a Claude Code chat may be resumed with claude: a saved chat whose client is Claude's,
+      // or one saved with no client (older records, other agents' MCP chats) that has a Claude transcript.
+      const isClaude = isRecord(savedAll) && isRecord(savedAll[t.id]) && (client.includes('claude') || client === 'cli' || client.startsWith('sdk') || (client === '' && (await hasClaudeTranscript($, t.id))))
       const uuidOk = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(t.id)
       if (isClaude && uuidOk) {
         const targetCwd = str(meta.cwd, 400) || undefined
         sent += 1
         appendExtMsg(t.id, 'user', text)
         await setOtherRun($, t.id, () => ({ ...emptyRun(), task: text, isActive: true, note: 'Running via claude --resume…' }))
-        const args = ['--resume', t.id, '-p', promptText]
+        const args = ['--resume', t.id]
         if (t.model && t.model !== 'inherit') args.push('--model', t.model)
         if (t.effort) args.push('--effort', t.effort)
-        void $.process.run(['claude', ...args], { ...(targetCwd ? { cwd: targetCwd } : {}), timeoutMs: 300_000 })
+        // `--` ends the options, so a prompt starting with `-` is never read as a flag.
+        args.push('-p', '--', promptText)
+        void $.process.run(['claude', ...args], { ...(targetCwd ? { cwd: targetCwd } : {}), env: { CLAUDECODE: '' }, timeoutMs: 300_000 })
           .then(res => {
             const reply = String(res.stdout || res.stderr || '').trim()
             if (reply) appendExtMsg(t.id, 'assistant', reply)
             void setOtherRun($, t.id, r => markRun(r, res.exitCode === 0 ? 'done' : 'failed', reply.split(/\r?\n/)[0]?.slice(0, 180) || (res.exitCode === 0 ? 'Done' : 'Failed')))
             void pushState($)
           })
-          .catch(err => setNotice($, `Couldn't deliver to ${t.id.slice(0, 8)}: ${errorText(err)}`))
+          .catch(async err => {
+            // A timeout or a missing claude: the chat's run ends as failed instead of
+            // showing "Running via claude --resume…" for good.
+            await setOtherRun($, t.id, r => markRun(r, 'failed', `Couldn't deliver: ${errorText(err)}`.slice(0, 180)))
+            await setNotice($, `Couldn't deliver to ${t.id.slice(0, 8)}: ${errorText(err)}`)
+            void pushState($)
+          })
       } else {
         missed.push(t.id.slice(0, 8))
       }
@@ -1206,13 +1222,15 @@ async function onEditorOp($: $, raw: Record<string, unknown>, rev: number): Prom
         const savedAll = await $.store.get(STORE_SAVED_CHATS).catch(() => undefined)
         const meta = isRecord(savedAll) && isRecord(savedAll[chat]) ? (savedAll[chat] as Record<string, unknown>) : {}
         const client = str(meta.client, 40).toLowerCase()
-        const isClaude = client === '' || client.includes('claude') || client.includes('cli') || client.startsWith('sdk')
+        // Only a Claude Code chat may be resumed with claude: a saved chat whose client is Claude's,
+        // or one saved with no client (older records, other agents' MCP chats) that has a Claude transcript.
+        const isClaude = isRecord(savedAll) && isRecord(savedAll[chat]) && (client.includes('claude') || client === 'cli' || client.startsWith('sdk') || (client === '' && (await hasClaudeTranscript($, chat))))
         const uuidOk = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(chat)
         if (isClaude && uuidOk) {
           const targetCwd = str(meta.cwd, 400) || undefined
           appendExtMsg(chat, 'user', typed)
           void pushState($)
-          void $.process.run(['claude', '--resume', chat, '-p', text], { ...(targetCwd ? { cwd: targetCwd } : {}), timeoutMs: 180_000 })
+          void $.process.run(['claude', '--resume', chat, '-p', '--', text], { ...(targetCwd ? { cwd: targetCwd } : {}), env: { CLAUDECODE: '' }, timeoutMs: 180_000 })
             .then(res => {
               const reply = String(res.stdout || res.stderr || '').trim()
               if (reply) appendExtMsg(chat, 'assistant', reply)

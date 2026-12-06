@@ -154,7 +154,13 @@ async function postExtMsg(cfg, chat, role, text) {
 let runningQueue = Promise.resolve()
 function dispatchIncomingRuns(sess, runs) {
   if (!Array.isArray(runs) || !runs.length) return
-  const runner = ['claude', 'antigravity', 'codex', 'opencode', 'dsh', 'cursor', 'zcode'].includes(clientSlug) ? clientSlug : 'claude'
+  const runner = ['claude', 'antigravity', 'codex', 'opencode', 'dsh', 'cursor', 'zcode'].includes(clientSlug) ? clientSlug : ''
+  if (runner === '') {
+    // An agent with no local runner here: running it in another agent would start an unrelated conversation.
+    const cfg = getLiveConfig()
+    void postProgress(cfg, sess.id, '', 'failed', `Can't run it here: ${clientLabel} has no local runner. Send the task in ${clientLabel} itself.`)
+    return
+  }
   for (const run of runs) {
     const prompt = typeof run?.text === 'string' && run.text.trim() ? run.text.trim() : typeof run?.task === 'string' ? run.task.trim() : ''
     if (!prompt) continue
@@ -201,6 +207,8 @@ async function postHello(cfg, sess) {
         id: sess.id,
         label: sess.label,
         model: sess.model || clientLabel,
+        // Which agent owns this chat, so no server takes it for a Claude chat.
+        client: sess.client || clientSlug,
         cwd: sess.cwd,
         transcriptPath: sess.transcriptPath || '',
         hookControlled: sess.hookControlled === true,

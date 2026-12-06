@@ -1318,13 +1318,25 @@ impl Server {
                     if op_name == "say" {
                         let chat = text(op_obj.get("session"), 200);
                         let msg = text(op_obj.get("text"), 20_000);
+                        // What the panel chose besides the text: attachments, and the agent it is for.
+                        let say_files: Vec<String> = op_obj
+                            .get("files")
+                            .and_then(Value::as_array)
+                            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).filter(|s| !s.is_empty()).take(20).collect())
+                            .unwrap_or_default();
+                        let say_to = op_obj
+                            .get("to")
+                            .and_then(|t| t.get("name"))
+                            .and_then(Value::as_str)
+                            .map(|s| s.chars().take(80).collect::<String>())
+                            .unwrap_or_default();
                         let host_id = self.host.get("chat").and_then(Value::as_str).unwrap_or("");
                         let uuid_ok = chat.len() == 36
                             && chat.chars().enumerate().all(|(i, c)| match i {
                                 8 | 13 | 18 | 23 => c == '-',
                                 _ => c.is_ascii_hexdigit(),
                             });
-                        if uuid_ok && !msg.trim().is_empty() && chat != host_id {
+                        if uuid_ok && (!msg.trim().is_empty() || !say_files.is_empty()) && chat != host_id {
                             let (is_live, client, cwd) = {
                                 let shared = self.shared.lock().unwrap();
                                 let live = shared.sessions.contains_key(&chat);
@@ -1341,13 +1353,28 @@ impl Server {
                                     .to_string();
                                 (live, client, cwd)
                             };
-                            let is_claude = client.is_empty() || client.contains("claude") || client.contains("cli") || client.starts_with("sdk");
+                            // An empty client counts as Claude only when a Claude Code transcript exists for the id.
+                            let is_claude = client.contains("claude") || client == "cli" || client.starts_with("sdk") || (client.is_empty() && find_claude_transcript_meta(&chat).is_some());
                             if !is_live && is_claude && !is_agy_chat_id(&chat) {
-                                let trimmed = msg.trim().to_string();
+                                let said = msg.trim().to_string();
+                                let to_agent = !say_to.is_empty() && say_to != "Claude" && say_to != "Main agent";
+                                let attached = if say_files.is_empty() {
+                                    String::new()
+                                } else {
+                                    let list = say_files.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n");
+                                    format!("\n\nAttached files (open each with the Read tool, which shows images too):\n{list}")
+                                };
+                                // The prompt the chat gets, and the line the panel shows for it.
+                                let trimmed = if to_agent {
+                                    format!("@{say_to}: {said}{attached}\n\n(agent-flow: pass this message to {say_to} word for word, then show me its reply.)")
+                                } else {
+                                    format!("{said}{attached}")
+                                };
+                                let shown = if to_agent { format!("@{say_to}: {said}") } else { said.clone() };
                                 {
                                     let mut shared = self.shared.lock().unwrap();
                                     let log = shared.ext_convos.entry(chat.clone()).or_default();
-                                    log.push(json!({ "kind": "user", "at": now_ms(), "text": trimmed, "images": 0 }));
+                                    log.push(json!({ "kind": "user", "at": now_ms(), "text": shown, "images": say_files.len() }));
                                     if log.len() > 200 {
                                         let drop_n = log.len() - 200;
                                         log.drain(..drop_n);
@@ -1420,7 +1447,8 @@ impl Server {
                                     .to_string();
                                 (live, client, cwd)
                             };
-                            let is_claude = client.is_empty() || client.contains("claude") || client.contains("cli") || client.starts_with("sdk");
+                            // An empty client counts as Claude only when a Claude Code transcript exists for the id.
+                            let is_claude = client.contains("claude") || client == "cli" || client.starts_with("sdk") || (client.is_empty() && find_claude_transcript_meta(&first_target).is_some());
                             if !is_live && is_claude && !is_agy_chat_id(&first_target) {
                                 {
                                     let mut shared = self.shared.lock().unwrap();
@@ -1605,7 +1633,9 @@ fn run_claude_resume(chat: &str, prompt: &str, cwd: &str) -> String {
         .filter(|p| p.is_file())
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| "claude".to_string());
-    let stamp = now_ms();
+    // Unique per call: two resumes in the same millisecond must not share files.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let stamp = format!("{}-{}-{}", std::process::id(), now_ms(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     let tmp = std::env::temp_dir();
     let out_path = tmp.join(format!("af-claude-out-{stamp}.txt"));
     let err_path = tmp.join(format!("af-claude-err-{stamp}.txt"));
@@ -1617,7 +1647,7 @@ fn run_claude_resume(chat: &str, prompt: &str, cwd: &str) -> String {
         return "Couldn't create temp error file for claude".to_string();
     };
     let mut cmd = std::process::Command::new(&bin);
-    cmd.args(["--resume", chat, "-p", prompt]);
+    cmd.args(["--resume", chat, "-p", "--", prompt]);
     cmd.env_remove("CLAUDECODE");
     cmd.env_remove("CLAUDE_CODE_ENTRYPOINT");
     cmd.stdin(std::process::Stdio::null());
