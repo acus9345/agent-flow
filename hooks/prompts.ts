@@ -231,8 +231,9 @@ function stepsText(flow: Flow, runnerCli?: string, host: AgentRunner = 'claude')
       const plainIns = ins.filter(i => i.when === '')
       const condIns = ins.filter(i => i.when !== '')
       const parts: string[] = []
-      if (plainIns.length === 1) {
-        parts.push(`step ${number.get(plainIns[0].from.id)} (${plainIns[0].from.title})`)
+      const [onlyIn] = plainIns
+      if (plainIns.length === 1 && onlyIn !== undefined) {
+        parts.push(`step ${number.get(onlyIn.from.id)} (${onlyIn.from.title})`)
       } else if (plainIns.length > 1) {
         parts.push(`ALL of: ${plainIns.map(i => `step ${number.get(i.from.id)} (${i.from.title})`).join(', ')}`)
       }
@@ -413,12 +414,13 @@ function autoText(flow: Flow, tools: AutoTools): string {
     : `all models in this session's model selector (${ownList}; plus any cross-agent models enabled in Settings → Models, paired with --runner <runtime>)`
   return `Auto mode is ON. ${empty ? 'The chart is empty: you MUST design and build the workflow on the chart BEFORE starting work.' : 'The steps below are only a starting draft — you MUST actively reshape the chart to fit this task BEFORE executing, and keep updating the chart live whenever the plan changes.'} Do NOT ignore the canvas, do NOT run a mismatched default workflow, and do NOT leave generic placeholder prompts on agents.
 
-Required workflow-shaping actions (read ${tools.guide} before your first CLI call; run as \`${tools.cli} <command>\`):
-1. **Reshape steps & teams on the chart first:**
-   - Add, convert, edit, or remove steps (\`add\`, \`set\`, \`rm\`) using all step kinds (\`main\`, \`subagent\`, \`discussion\`, \`squad\`, \`shell\`, \`advisor\`, \`report\`).
+Shape the workflow first (read ${tools.guide} before your first CLI call; run as \`${tools.cli} <command>\`):
+1. **Fit the chart to the task, and keep it readable:**
+   - Size it to the job: a small change can be one or two steps; a big one gets a team, a test step and a reviewer. Use a step kind, wire type or block only where it helps this task, never all of them for their own sake. Short plain titles; the detail goes in \`--task\` / \`--prompt\`.
+   - Add, convert, edit, or remove steps (\`add\`, \`set\`, \`rm\`) with the kinds that fit (\`main\`, \`subagent\`, \`discussion\`, \`squad\`, \`shell\`, \`advisor\`, \`report\`).
    - **Prefer creating a NEW task-specific squad** (\`squad new "<Task Team>"\` + \`squad add-agent\` + \`squad lead\`) instead of mutating the user's existing saved squads (\`Core team\`, \`Review squad\`, etc.); only edit an existing squad when the user explicitly asks to change that squad. Rewrite every agent's \`--prompt\` / \`--role\` with exact files, ownership boundaries, and definition of done for this task.
    - Assign **any model currently in the model selector** (${modelRoster}), plus \`--effort\` (\`low\`, \`medium\`, \`high\`, \`xhigh\`, \`max\`), \`--runner\`, \`--read-only\` / \`--can-edit\`, \`--preload-skills\` / \`--skills\`, and \`--share-memory\`.
-2. **Use all 4 wire types & blocks to structure the workflow:**
+2. **Wires and blocks, where they help:**
    - **Conditional ("if") next wires:** \`link <from> <to> --when "if PASS"|"if FAIL"|"<condition>" [--payload ...] [--ask-back on|off]\`
    - **Retry loop wires:** \`loop <from> <to> --when "..." --max 2 --on-limit ask\` (use \`wire <from> <to> ...\` to edit any existing wire's condition, payload, ask-back, loop limit, or \`--when-agent\`)
    - **Ask (advisor) wires:** \`add advisor\` + \`agents <adv> add <name> --role "..."\` + \`advise <adv> <step> --when "..." [--when-agent "Name=cond"]\` when workers need to consult a lead/architect mid-step

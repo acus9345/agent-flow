@@ -887,6 +887,32 @@ impl Server {
                         } else if convo.get("note").and_then(Value::as_str) == Some("This chat's messages aren't on this computer.") {
                             convo.insert("note".into(), Value::String("Messages sent through Agent Flow to this chat appear here.".into()));
                         }
+                    } else if !chat.is_empty() {
+                        if let Some(ext) = shared.ext_convos.get(&chat) {
+                            if !ext.is_empty() {
+                                if let Some(Value::Array(items)) = convo.get_mut("items") {
+                                    let last_ts = items
+                                        .iter()
+                                        .filter_map(|it| it.get("at").and_then(Value::as_u64))
+                                        .max()
+                                        .unwrap_or(0);
+                                    for item in ext {
+                                        let ts = item.get("at").and_then(Value::as_u64).unwrap_or(0);
+                                        if ts > last_ts {
+                                            let k = item.get("kind").and_then(Value::as_str).unwrap_or("");
+                                            let t = item.get("text").and_then(Value::as_str).unwrap_or("").trim();
+                                            let dup = items.iter().rev().take(4).any(|prev| {
+                                                prev.get("kind").and_then(Value::as_str).unwrap_or("") == k
+                                                    && prev.get("text").and_then(Value::as_str).unwrap_or("").trim() == t
+                                            });
+                                            if !dup {
+                                                items.push(item.clone());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 Value::Object(state)
@@ -1315,7 +1341,7 @@ impl Server {
                                     .to_string();
                                 (live, client, cwd)
                             };
-                            let is_claude = client.is_empty() || client.contains("claude") || client == "cli";
+                            let is_claude = client.is_empty() || client.contains("claude") || client.contains("cli") || client.starts_with("sdk");
                             if !is_live && is_claude && !is_agy_chat_id(&chat) {
                                 let trimmed = msg.trim().to_string();
                                 {
@@ -1334,28 +1360,7 @@ impl Server {
                                 let chat_bg = chat.clone();
                                 let prompt_bg = trimmed.clone();
                                 thread::spawn(move || {
-                                    let mut cmd = std::process::Command::new("claude");
-                                    cmd.args(["--resume", &chat_bg, "-p", &prompt_bg]);
-                                    if !cwd.is_empty() && std::path::Path::new(&cwd).is_dir() {
-                                        cmd.current_dir(&cwd);
-                                    }
-                                    #[cfg(windows)]
-                                    {
-                                        use std::os::windows::process::CommandExt;
-                                        cmd.creation_flags(0x0800_0000);
-                                    }
-                                    let reply = match cmd.output() {
-                                        Ok(out) => {
-                                            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                                            if !s.is_empty() {
-                                                s
-                                            } else {
-                                                let e = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                                                if !e.is_empty() { e } else { "(no reply)".to_string() }
-                                            }
-                                        }
-                                        Err(e) => format!("Couldn't run claude --resume: {e}"),
-                                    };
+                                    let reply = run_claude_resume(&chat_bg, &prompt_bg, &cwd);
                                     let mut shared = srv.shared.lock().unwrap();
                                     let log = shared.ext_convos.entry(chat_bg).or_default();
                                     log.push(json!({ "kind": "text", "at": now_ms(), "text": reply }));
@@ -1415,7 +1420,7 @@ impl Server {
                                     .to_string();
                                 (live, client, cwd)
                             };
-                            let is_claude = client.is_empty() || client.contains("claude") || client == "cli";
+                            let is_claude = client.is_empty() || client.contains("claude") || client.contains("cli") || client.starts_with("sdk");
                             if !is_live && is_claude && !is_agy_chat_id(&first_target) {
                                 {
                                     let mut shared = self.shared.lock().unwrap();
@@ -1433,28 +1438,7 @@ impl Server {
                                 let chat_bg = first_target.clone();
                                 let prompt_bg = task_body.clone();
                                 thread::spawn(move || {
-                                    let mut cmd = std::process::Command::new("claude");
-                                    cmd.args(["--resume", &chat_bg, "-p", &prompt_bg]);
-                                    if !cwd.is_empty() && std::path::Path::new(&cwd).is_dir() {
-                                        cmd.current_dir(&cwd);
-                                    }
-                                    #[cfg(windows)]
-                                    {
-                                        use std::os::windows::process::CommandExt;
-                                        cmd.creation_flags(0x0800_0000);
-                                    }
-                                    let reply = match cmd.output() {
-                                        Ok(out) => {
-                                            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                                            if !s.is_empty() {
-                                                s
-                                            } else {
-                                                let e = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                                                if !e.is_empty() { e } else { "(no reply)".to_string() }
-                                            }
-                                        }
-                                        Err(e) => format!("Couldn't run claude --resume: {e}"),
-                                    };
+                                    let reply = run_claude_resume(&chat_bg, &prompt_bg, &cwd);
                                     let mut shared = srv.shared.lock().unwrap();
                                     let log = shared.ext_convos.entry(chat_bg).or_default();
                                     log.push(json!({ "kind": "text", "at": now_ms(), "text": reply }));
@@ -1609,6 +1593,60 @@ fn main() {
         let server = server.clone();
         thread::spawn(move || server.handle(stream, port));
     }
+}
+
+/// Run `claude --resume <chat> -p <prompt>` using temp files for stdout/stderr
+/// instead of pipes so `child.wait()` returns the instant `claude` exits even
+/// if background MCP/plugin children inherit file handles.
+fn run_claude_resume(chat: &str, prompt: &str, cwd: &str) -> String {
+    let bin = std::env::var("USERPROFILE")
+        .ok()
+        .map(|h| PathBuf::from(h).join(".local").join("bin").join("claude.exe"))
+        .filter(|p| p.is_file())
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| "claude".to_string());
+    let stamp = now_ms();
+    let tmp = std::env::temp_dir();
+    let out_path = tmp.join(format!("af-claude-out-{stamp}.txt"));
+    let err_path = tmp.join(format!("af-claude-err-{stamp}.txt"));
+    let Ok(out_file) = fs::File::create(&out_path) else {
+        return "Couldn't create temp output file for claude".to_string();
+    };
+    let Ok(err_file) = fs::File::create(&err_path) else {
+        let _ = fs::remove_file(&out_path);
+        return "Couldn't create temp error file for claude".to_string();
+    };
+    let mut cmd = std::process::Command::new(&bin);
+    cmd.args(["--resume", chat, "-p", prompt]);
+    cmd.env_remove("CLAUDECODE");
+    cmd.env_remove("CLAUDE_CODE_ENTRYPOINT");
+    cmd.stdin(std::process::Stdio::null());
+    cmd.stdout(std::process::Stdio::from(out_file));
+    cmd.stderr(std::process::Stdio::from(err_file));
+    if !cwd.is_empty() && std::path::Path::new(cwd).is_dir() {
+        cmd.current_dir(cwd);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let res = match cmd.spawn() {
+        Ok(mut child) => {
+            let _ = child.wait();
+            let s = fs::read_to_string(&out_path).unwrap_or_default().trim().to_string();
+            if !s.is_empty() {
+                s
+            } else {
+                let e = fs::read_to_string(&err_path).unwrap_or_default().trim().to_string();
+                if !e.is_empty() { e } else { "(no reply)".to_string() }
+            }
+        }
+        Err(e) => format!("Couldn't run claude --resume: {e}"),
+    };
+    let _ = fs::remove_file(&out_path);
+    let _ = fs::remove_file(&err_path);
+    res
 }
 
 /// agy-inject: hand a dock submission straight to the Antigravity conversation

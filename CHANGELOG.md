@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.1.11] - 2026-12-06
+
+- A task sent from the app's task bar now starts in Claude Desktop by itself. When a user skill named `agent-flow` owns `/agent-flow`, the mod's own command registration is refused; that error used to stop the mod at startup, so the timer that picks up runs never started and a run waited until the person typed in Claude Desktop. The refusal is now ignored, and runs arrive as the person's own message (`asUser`), so the main agent takes them as a request (`hooks/register.tsx`).
+- Messages panel: long messages fold after about 15 lines with **Show more / Show less** (also inside subagent cards and after resizing), a workflow run shows only the task that was typed, tagged **Workflow run** (`hooks/transcript.ts`, `server/editor.html`).
+- Messages panel and chats: only chats where `/agent-flow` was used are listed; the clicked chat, the canvas and the panel stay on the same chat after reloads and switches made elsewhere; Escape closes only the menu on top; a panel that lost its messages asks for them again; messages for a subagent in an Antigravity chat keep their recipient; bold with code and links to local files render; no stale "Editor stopped" popup on load (`server/editor.html`, `hooks/register.tsx`).
+- Standalone server: the Messages box keeps its recipient and attachments on the `say` path (`server/standalone.mjs`).
+- Auto mode sizes the chart to the task instead of asking for every step kind and wire type (`hooks/prompts.ts`).
+- Tests: the plugin tests were stale against earlier releases (13 of 21 failed); all 21 pass again, the type-check is clean (`agent-flow.test.tsx`, `tsconfig.json`).
+- `claude --resume` delivery reads the exit code correctly, recognizes `sdk-cli` Claude sessions, avoids Windows pipe-inheritance hangs via temp-file stdout/stderr capture with stripped nested env vars, and merges/deduplicates replies live into `convo.items` (`app/src/server.rs`, `hooks/register.tsx`, `server/standalone.mjs`).
+
 ## [0.1.10] - 2026-12-06
 
 - Fix `targets()` in `server/editor.html` to always target the clicked chat (`selChat || S.viewing`) instead of defaulting to `live[0]` (which routed offline Claude chat tasks to Antigravity), and show offline selected chats in the session chip (`renderSess()`).

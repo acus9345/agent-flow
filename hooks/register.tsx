@@ -1025,7 +1025,9 @@ async function receiveRun($: $, run: Record<string, unknown>): Promise<void> {
   runModel = modelOf(str(run.model, 80))
   runEffort = effortOf(run.effort)
   await setRun($, () => ({ ...emptyRun(), task: str(run.task, 8000), isActive: true, note: 'Sent from the node editor' }))
-  await $.prompt.submit({ text })
+  // The person typed this task in the app: submit it as their own words, so the model
+  // takes it as their request rather than a plugin's note to pass over.
+  await $.prompt.submit({ text, asUser: true })
 }
 
 /** A prompt's first line, short enough to name a session by. */
@@ -1071,7 +1073,7 @@ async function runIn($: $, task: string, targets: { id: string; model: string; e
       const savedAll = await $.store.get(STORE_SAVED_CHATS).catch(() => undefined)
       const meta = isRecord(savedAll) && isRecord(savedAll[t.id]) ? (savedAll[t.id] as Record<string, unknown>) : {}
       const client = str(meta.client, 40).toLowerCase()
-      const isClaude = client === '' || client.includes('claude') || client === 'cli'
+      const isClaude = client === '' || client.includes('claude') || client.includes('cli') || client.startsWith('sdk')
       const uuidOk = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(t.id)
       if (isClaude && uuidOk) {
         const targetCwd = str(meta.cwd, 400) || undefined
@@ -1085,7 +1087,7 @@ async function runIn($: $, task: string, targets: { id: string; model: string; e
           .then(res => {
             const reply = String(res.stdout || res.stderr || '').trim()
             if (reply) appendExtMsg(t.id, 'assistant', reply)
-            void setOtherRun($, t.id, r => markRun(r, res.ok ? 'done' : 'failed', reply.split(/\r?\n/)[0]?.slice(0, 180) || (res.ok ? 'Done' : 'Failed')))
+            void setOtherRun($, t.id, r => markRun(r, res.exitCode === 0 ? 'done' : 'failed', reply.split(/\r?\n/)[0]?.slice(0, 180) || (res.exitCode === 0 ? 'Done' : 'Failed')))
             void pushState($)
           })
           .catch(err => setNotice($, `Couldn't deliver to ${t.id.slice(0, 8)}: ${errorText(err)}`))
@@ -1204,7 +1206,7 @@ async function onEditorOp($: $, raw: Record<string, unknown>, rev: number): Prom
         const savedAll = await $.store.get(STORE_SAVED_CHATS).catch(() => undefined)
         const meta = isRecord(savedAll) && isRecord(savedAll[chat]) ? (savedAll[chat] as Record<string, unknown>) : {}
         const client = str(meta.client, 40).toLowerCase()
-        const isClaude = client === '' || client.includes('claude') || client === 'cli'
+        const isClaude = client === '' || client.includes('claude') || client.includes('cli') || client.startsWith('sdk')
         const uuidOk = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(chat)
         if (isClaude && uuidOk) {
           const targetCwd = str(meta.cwd, 400) || undefined
@@ -1394,6 +1396,8 @@ async function runEditor($: $): Promise<void> {
         if (message.type === 'listening' && typeof message.port === 'number') {
           hasStarted = true
           editor = { port: message.port, token }
+          // A note that the editor stopped or couldn't start is stale once it listens.
+          if (/^(Editor stopped|Editor couldn't start|The node editor)/.test(await read($, noticeAtom))) await setNotice($, '')
           // The CLI finds the editor's server by this port and the token beside it.
           await $.store.set(STORE_PORT, message.port).catch(() => undefined)
           await update($, editorUrlAtom, () => `http://127.0.0.1:${message.port}/?t=${token}`)
@@ -1549,7 +1553,7 @@ async function startRun($: $, task: string, model = '', effort = '', from = ''):
   await setRun($, () => ({ ...emptyRun(), task: text, isActive: true, from: start, checkpoint, note: 'Queued: starts when main agent is free' }))
   await setNotice($, flow.checkpoint && checkpoint === '' ? 'No git checkpoint: this folder is not a git repository.' : '')
   // Not awaited: it resolves only once its turn starts.
-  $.prompt.submit({ text: runPrompt(flow, text, start, checkpoint, autoTools($, sessionId)) }).catch(err => setNotice($, `Couldn't start the run: ${errorText(err)}`))
+  $.prompt.submit({ text: runPrompt(flow, text, start, checkpoint, autoTools($, sessionId)), asUser: true }).catch(err => setNotice($, `Couldn't start the run: ${errorText(err)}`))
 }
 
 // ------------------------------------------------------------------ hooks
@@ -1583,11 +1587,15 @@ export const register: Register = on => {
     await loadSkills($)
     hasStepEffort = flow.nodes.some(n => n.kind === 'main' && n.effort !== '')
     await Promise.all([
-      $.command.register({
-        name: 'agent-flow',
-        description: 'Open the Agent Flow app (the node editor in a window of its own); /agent-flow pane opens the side pane; /agent-flow browser opens the browser pane; /agent-flow run <task> runs it',
-        argumentHint: '[pane | browser | run <task>]',
-      }),
+      // A user skill named agent-flow (the cross-agent one) owns /agent-flow when it is
+      // installed; the engine then refuses this command, and the rest must still start.
+      $.command
+        .register({
+          name: 'agent-flow',
+          description: 'Open the Agent Flow app (the node editor in a window of its own); /agent-flow pane opens the side pane; /agent-flow browser opens the browser pane; /agent-flow run <task> runs it',
+          argumentHint: '[pane | browser | run <task>]',
+        })
+        .catch(() => undefined),
       $.tool.register({
         name: 'flow_step',
         description:

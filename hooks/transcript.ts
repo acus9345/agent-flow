@@ -7,7 +7,7 @@
 export type ConvoTool = { name: string; text: string }
 
 export type ConvoItem =
-  | { kind: 'user'; at: number; text: string; images: number; to?: string }
+  | { kind: 'user'; at: number; text: string; images: number; to?: string; run?: true }
   | { kind: 'command'; at: number; text: string }
   | { kind: 'text'; at: number; text: string }
   /** A message sent to another agent with SendMessage, by the agent whose log holds it. */
@@ -87,6 +87,19 @@ export function relayed(text: string): { to: string; text: string } | undefined 
   return m === null ? undefined : { to: (m[1] ?? '').trim(), text: (m[2] ?? '').trim() }
 }
 
+/** A workflow run's prompt: only the task the person typed, which is what the panel shows. */
+export function runTask(text: string): string | undefined {
+  const m = /^Run my agent workflow\b[^\n]*\n+<task>\n?([\s\S]*?)\n?<\/task>/.exec(text.trim())
+  return m === null ? undefined : (m[1] ?? '').trim()
+}
+
+/** A typed message as the panel shows it: a relayed note by whom it is to, a run by its task. */
+function userItem(at: number, text: string, images: number): ConvoItem {
+  const r = relayed(text)
+  const task = r === undefined ? runTask(text) : undefined
+  return { kind: 'user', at, text: clip(r?.text ?? task ?? text, TEXT_MAX), images, ...(r ? { to: r.to } : {}), ...(task !== undefined ? { run: true as const } : {}) }
+}
+
 /** What the person typed, leaving out the app's own notes (system reminders and the like). */
 function typedText(text: string): string {
   const t = text.trim()
@@ -110,8 +123,7 @@ export function itemsFrom(entries: readonly unknown[], sidechain = false): Convo
     if (raw.type === 'USER_INPUT') {
       const text = cleanAntigravityUser(s(raw.content))
       if (text !== '') {
-        const r = relayed(text)
-        items.push({ kind: 'user', at, text: clip(r?.text ?? text, TEXT_MAX), images: 0, ...(r ? { to: r.to } : {}) })
+        items.push(userItem(at, text, 0))
         work = undefined
       }
       continue
@@ -151,8 +163,7 @@ export function itemsFrom(entries: readonly unknown[], sidechain = false): Convo
           // In a subagent's own log, the first of these is what it was asked to do.
           const text = typedText(content)
           if (text !== '') {
-            const r = relayed(text)
-            items.push({ kind: 'user', at, text: clip(r?.text ?? text, TEXT_MAX), images: 0, ...(r ? { to: r.to } : {}) })
+            items.push(userItem(at, text, 0))
             work = undefined
           }
         }
@@ -182,8 +193,7 @@ export function itemsFrom(entries: readonly unknown[], sidechain = false): Convo
       }
       text = text.trim()
       if (text !== '' || images > 0) {
-        const r = relayed(text)
-        items.push({ kind: 'user', at, text: clip(r?.text ?? text, TEXT_MAX), images, ...(r ? { to: r.to } : {}) })
+        items.push(userItem(at, text, images))
         work = undefined
       }
       continue

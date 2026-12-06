@@ -42,7 +42,11 @@ function engine(
   const prompts: string[] = []
   const pushes: Pushed[] = []
   const spawns: string[][] = []
-  mock.store(on, options.stored ?? {})
+  // A chat's workflow is its own and starts empty; these tests start from the example one,
+  // unless they store a workflow themselves.
+  const { squads: _s, memory: _m, tailorHandoff: _t, extraModels: _e, library: _l, ...ownFlow } = defaultFlow()
+  const stored = options.stored ?? {}
+  mock.store(on, 'flow' in stored ? stored : { 'flow:this-session': ownFlow, ...stored })
   const clock = mock.clock(on)
   on('command.register', () => ({ value: { command: 'agent-flow' } }))
   on('tool.register', () => ({ value: { tool: 'mcp__agent-flow__flow_step' } }))
@@ -67,8 +71,9 @@ function engine(
   on('http.fetch', (_, e) => {
     const body = JSON.parse(String(e.init?.body ?? '{}')) as Record<string, unknown>
     const ok = (value: unknown) => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify(value) } })
-    // Other sessions check in and are sent runs through the editor's server.
-    if (String(e.url).endsWith('/api/hello')) return ok({ ok: true, runs: inbox.splice(0), version: options.hostVersion ?? 6 })
+    // Other sessions check in and are sent runs through the editor's server. The default host
+    // is as new as this code (a host with older code is taken over instead of used).
+    if (String(e.url).endsWith('/api/hello')) return ok({ ok: true, runs: inbox.splice(0), version: options.hostVersion ?? 1_000 })
     if (String(e.url).endsWith('/api/quit')) {
       quits.push(String(e.url))
       return { value: { status: 204, ok: true, headers: {}, text: '' } }
@@ -375,7 +380,7 @@ test('agents dragged out of a squad do a step alone, or a few together', async (
   expect(sent).toContain('subagent_type "agent-flow:sq-core-team-3"')
   // Each agent has a fixed name, so later steps and runs resume it with what it knows.
   expect(sent).toContain('name "sq-core-team-3", subagent_type "agent-flow:sq-core-team-3"')
-  expect(sent).toContain('Every agent keeps its memory for this whole conversation')
+  expect(sent).toContain('Native subagents keep their memory for this whole conversation')
   expect(sent).toContain('message each other directly with SendMessage')
   // Two agents: the first chosen leads, since the squad's lead is not among them.
   expect(sent).toContain('Code reviewer + QA tester [squad-2] — 2 agents of the "Core team" squad: Code reviewer leads 1 member')
@@ -442,14 +447,14 @@ test('the graph keeps next wires acyclic, wires carry conditions, and orders by 
     ['fix', 3],
     ['ci', 4],
   ])
-  // Arrange keeps to three columns: deeper steps stack under the last one.
+  // Arrange gives each step of the run a column; steps that run side by side stack in theirs.
   const laid = autoLayout(defaultFlow())
   expect(laid.nodes.map(n => [n.id, n.x, n.y])).toEqual([
     ['write', 0, 0],
-    ['review', 320, 0],
-    ['fix', 640, 130],
-    ['publish', 640, 0],
-    ['ci', 640, 260],
+    ['review', 340, 0],
+    ['fix', 680, 312],
+    ['publish', 680, 0],
+    ['ci', 1020, 0],
   ])
 })
 

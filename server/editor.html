@@ -1094,6 +1094,27 @@
     overflow-wrap: anywhere;
   }
   .cv-img { margin-top: 4px; color: var(--muted); font-size: 12px; }
+  /* A long message shows its first lines; Show more opens the rest. */
+  .cv-clip { max-height: 15lh; overflow: hidden; }
+  .cv-clamp.is-long:not(.open) .cv-clip { mask-image: linear-gradient(to bottom, #000 calc(100% - 3lh), transparent); }
+  .cv-clamp.open .cv-clip { max-height: none; }
+  /* The clip cuts anything outside it, so a focused link's ring sits inside. */
+  .cv-clip :focus-visible { outline-offset: -2px; }
+  .cv-moreless {
+    display: none;
+    margin-top: 4px;
+    padding: 2px 0;
+    border: 0;
+    background: none;
+    color: var(--link);
+    font: 12.5px/1.4 var(--font-sans);
+    cursor: pointer;
+  }
+  .cv-moreless:hover { text-decoration: underline; }
+  .cv-moreless:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; border-radius: 3px; }
+  .cv-clamp.is-long .cv-moreless { display: block; }
+  .cv-user .cv-moreless { margin-left: auto; }
+  .cv-run { margin-left: 6px; padding: 0 6px; border-radius: 8px; background: #252525; color: var(--muted); font-size: 11.5px; }
   .cv-cmd {
     align-self: flex-end;
     padding: 6px 12px;
@@ -1131,7 +1152,9 @@
   #cvList pre { margin: 0 0 10px; padding: 10px 12px; background: #1e1e1e; border: 1px solid #2e2e2e; border-radius: 9px; overflow-x: auto; }
   #cvList pre code { background: none; border: 0; padding: 0; color: #dddcd7; }
   #cvList table { border-collapse: collapse; margin: 0 0 10px; font: 13px/1.45 var(--font-sans); }
-  #cvList th, #cvList td { border: 1px solid var(--line-2); padding: 5px 9px; text-align: left; }
+  #cvList th, #cvList td { border: 1px solid var(--line-2); padding: 5px 9px; text-align: left; overflow-wrap: break-word; }
+  /* A wide table scrolls on its own; cells break words only when one alone is too wide. */
+  #cvList .cv-text table, #cvList .cv-rep table { display: block; max-width: 100%; overflow-x: auto; }
   #cvList a, .cv-file { color: var(--link); text-decoration: none; font-family: var(--font-sans); font-weight: 400; }
   #cvList a:hover { text-decoration: underline; }
   .cv-sent .cv-text { padding: 8px 12px; border-left: 2px solid var(--claude); background: #212121; border-radius: 0 8px 8px 0; }
@@ -1808,7 +1831,9 @@ function onState(s) {
     followed = cur
     if (Date.now() - lastUserCam > 6000) requestAnimationFrame(() => revealNode(cur))
   } else if (!cur) followed = null
-  if (s.notice && s.notice !== lastNotice) toast(s.notice)
+  // A notice left from before this page opened (such as "Editor stopped" from a past
+  // run of the editor) is stale: only notices that arrive while it is open show.
+  if (s.notice && s.notice !== lastNotice && !first) toast(s.notice)
   lastNotice = s.notice
   if (first && !seenHelp() && innerWidth > 900) showHelp(true)
 }
@@ -3559,18 +3584,21 @@ function escHtml(t) { return String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', 
 // Code spans are set apart first, so nothing inside them is read as bold or italic; a
 // span that is a file name reads as one, in the link color.
 const FILE_NAME = /^[\w./\\:-]+\.(?:[a-z][a-z0-9]{0,5})$/i
+// Code spans stand in as \u0001n\u0001 while bold and links are read, so **`a` b** still bolds.
+// A link to a local file (file:///…) shows as its name: the page can't open it.
 function mdInline(t) {
-  return t.split(/(`[^`]+`)/g).map(part => {
-    if (/^`[^`]+`$/.test(part)) {
-      const inner = part.slice(1, -1)
-      return FILE_NAME.test(inner) && !/^\d/.test(inner) ? '<span class="cv-file">' + inner + '</span>' : '<code>' + inner + '</code>'
-    }
-    return part
-      .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
-      .replace(/(^|[\s(])\*([^*\s][^*]*?)\*(?=[\s).,;:!?]|$)/g, '$1<i>$2</i>')
-      .replace(/(^|[\s(])_([^_\s][^_]*?)_(?=[\s).,;:!?]|$)/g, '$1<i>$2</i>')
-      .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>')
-  }).join('')
+  const codes = []
+  return t.replace(/\u0001/g, '')
+    .replace(/`([^`]+)`/g, (_, inner) => {
+      codes.push(FILE_NAME.test(inner) && !/^\d/.test(inner) ? '<span class="cv-file">' + inner + '</span>' : '<code>' + inner + '</code>')
+      return '\u0001' + (codes.length - 1) + '\u0001'
+    })
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .replace(/(^|[\s(])\*([^*\s][^*]*?)\*(?=[\s).,;:!?]|$)/g, '$1<i>$2</i>')
+    .replace(/(^|[\s(])_([^_\s][^_]*?)_(?=[\s).,;:!?]|$)/g, '$1<i>$2</i>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>')
+    .replace(/\[([^\]]+)\]\(file:\/\/\/?([^)\s]+)\)/g, '<span class="cv-file" title="$2">$1</span>')
+    .replace(/\u0001(\d+)\u0001/g, (_, n) => codes[Number(n)])
 }
 // A list, nested by indent: each deeper indent opens a list inside the item above it.
 function mdList(lines, i) {
@@ -3649,6 +3677,19 @@ function avatarHtml(name, who) {
 function whoHtml(from, to, kind) {
   return '<div class="cv-who">' + avatarHtml(from, kind) + '<b>' + escHtml(from) + '</b>' + (to ? '<span class="cv-to">to ' + escHtml(to) + '</span>' : '') + '</div>'
 }
+// A message body that folds when long: `fitClamps` shows its Show more once drawn.
+function clampHtml(key, inner) {
+  const k = 'more:' + key
+  return '<div class="cv-clamp' + (convoOpen.has(k) ? ' open' : '') + '" data-m="' + escHtml(k) + '"><div class="cv-clip">' + inner +
+    '</div><button type="button" class="cv-moreless" aria-expanded="' + convoOpen.has(k) + '">' + (convoOpen.has(k) ? 'Show less' : 'Show more') + '</button></div>'
+}
+// Marks the folded bodies whose text runs past the fold, so only those offer Show more.
+function fitClamps(root) {
+  root.querySelectorAll('.cv-clamp').forEach(c => {
+    const clip = c.firstElementChild
+    c.classList.toggle('is-long', c.classList.contains('open') || clip.scrollHeight > clip.clientHeight + 2)
+  })
+}
 // `speaker` is who talks at this level: Claude in the chat, the agent inside its card.
 function convoItemHtml(it, depth, ctx) {
   const key = it.kind + ':' + it.at + ':' + (it.toolUseId || '')
@@ -3667,14 +3708,14 @@ function convoItemHtml(it, depth, ctx) {
       return '<div class="cv-msg">' + whoHtml('Main agent', ctx.name, 'claude') + '<div class="cv-ask cvf' + open + '" data-k="' + escHtml(key) + '"><button class="cv-toggle">Asked ' + escHtml(ctx.name) + CHEV + '</button><div class="cv-fold">' + md(it.text) + '</div></div></div>'
     }
     ctx.last = 'You'
-    return '<div class="cv-user"><div class="cv-ufrom">You <span class="cv-to">to ' + escHtml(it.to || 'Main agent') + '</span></div><div class="cv-bubble">' + escHtml(it.text) + (it.images ? '<div class="cv-img">' + it.images + ' image' + (it.images === 1 ? '' : 's') + '</div>' : '') + '</div></div>'
+    return '<div class="cv-user"><div class="cv-ufrom">You <span class="cv-to">to ' + escHtml(it.to || 'Main agent') + '</span>' + (it.run ? '<span class="cv-run">Workflow run</span>' : '') + '</div><div class="cv-bubble">' + clampHtml(key, escHtml(it.text)) + (it.images ? '<div class="cv-img">' + it.images + ' image' + (it.images === 1 ? '' : 's') + '</div>' : '') + '</div></div>'
   }
   if (it.kind === 'command') { ctx.last = 'You'; return '<div class="cv-cmd">' + escHtml(it.text) + '</div>' }
-  if (it.kind === 'text') return '<div class="cv-msg">' + head(me, depth === 0 ? 'You' : 'Main agent', meKind) + '<div class="cv-text">' + md(it.text) + '</div></div>'
+  if (it.kind === 'text') return '<div class="cv-msg">' + head(me, depth === 0 ? 'You' : 'Main agent', meKind) + '<div class="cv-text">' + clampHtml(key + ':' + depth, md(it.text)) + '</div></div>'
   if (it.kind === 'send') {
     const to = agentLabel('agent-flow:' + it.to, it.to)
     ctx.last = ''
-    return '<div class="cv-msg cv-sent">' + whoHtml(me, to, meKind) + '<div class="cv-text">' + md(it.text) + '</div></div>'
+    return '<div class="cv-msg cv-sent">' + whoHtml(me, to, meKind) + '<div class="cv-text">' + clampHtml(key + ':' + depth, md(it.text)) + '</div></div>'
   }
   if (it.kind === 'work') {
     const ms = it.end - it.at, n = it.tools.length
@@ -3694,7 +3735,7 @@ function convoItemHtml(it, depth, ctx) {
     const same = last && it.report && last.text.replace(/\s+/g, ' ').slice(0, 300) === it.report.replace(/\s+/g, ' ').slice(0, 300)
     const inner = { name, last: '' }
     const body = own.map(x => convoItemHtml(x, depth + 1, inner)).join('') +
-      (it.report && !same ? '<div class="cv-msg">' + whoHtml(name, 'Main agent', '') + '<div class="cv-rep">' + md(it.report) + '</div></div>' : '')
+      (it.report && !same ? '<div class="cv-msg">' + whoHtml(name, 'Main agent', '') + '<div class="cv-rep">' + clampHtml(key + ':rep', md(it.report)) + '</div></div>' : '')
     // A workflow agent goes by its name alone; its internal type adds nothing.
     const kind = /^agent-flow:/.test(it.type) ? name : it.type
     const what = [it.description !== name ? it.description : '', kind !== name ? kind : ''].filter(Boolean).join(' · ')
@@ -3721,7 +3762,10 @@ function renderConvo(fresh) {
   el('cvTitle').textContent = s ? chatName(s) : 'Messages'
   // The canvas moved to another chat: the panel follows it.
   const c = S && S.convo
-  if (chat && (!c || c.chat !== chat) && !fresh && convoAsked !== chat) { convoAsked = chat; send({ op: 'convo', session: chat, open: true }) }
+  // The mod or another window can drop the open chat (a reload, a panel closed elsewhere):
+  // the panel asks again rather than staying on "Reading messages…".
+  const lost = !!(convoShown && convoShown.chat === chat)
+  if (chat && (!c || c.chat !== chat) && !fresh && (convoAsked !== chat || lost)) { convoAsked = chat; send({ op: 'convo', session: chat, open: true }) }
   const list = el('cvList')
   if (!c || c.chat !== chat) { list.innerHTML = '<div class="cv-none">Reading messages…</div>'; convoShown = null; return }
   const isLiveRun = !!(S && S.run && S.run.isActive)
@@ -3737,18 +3781,48 @@ function renderConvo(fresh) {
     (c.note ? '<div class="cv-none">' + escHtml(c.note) + '</div>' : '') +
     (c.items.length ? (ctx => c.items.map(it => convoItemHtml(it, 0, ctx)).join(''))({ name: 'Main agent', last: '' }) : c.note || isLiveRun ? '' : '<div class="cv-none">No messages in this chat yet.</div>') +
     liveBanner
+  fitClamps(list)
   list.scrollTop = first || nearBottom ? list.scrollHeight : top
 }
 el('cvList').addEventListener('click', e => {
   if (e.target.closest('.cv-more')) { send({ op: 'convo', session: S.viewing, open: true, more: true }); e.target.closest('.cv-more').textContent = 'Reading…'; return }
+  const ml = e.target.closest('.cv-moreless')
+  if (ml) {
+    const c = ml.closest('.cv-clamp'), k = c.dataset.m
+    const isOpen = !convoOpen.has(k)
+    if (isOpen) convoOpen.add(k); else convoOpen.delete(k)
+    c.classList.toggle('open', isOpen)
+    ml.textContent = isOpen ? 'Show less' : 'Show more'
+    ml.setAttribute('aria-expanded', String(isOpen))
+    convoDrawnKeys = [...convoOpen].join('|') + (S && S.run && S.run.isActive ? '|run:' + (S.run.note || '1') : '')
+    // Folding a long message back keeps it in view rather than leaving the list far below.
+    if (!isOpen) c.scrollIntoView({ block: 'nearest' })
+    return
+  }
   const t = e.target.closest('.cv-toggle')
   if (!t) return
   const f = t.closest('.cvf'), k = f.dataset.k
   if (convoOpen.has(k)) convoOpen.delete(k); else convoOpen.add(k)
   f.classList.toggle('open')
-  convoDrawnKeys = [...convoOpen].join('|')
+  // Bodies inside a fold had no size while it was shut: measure them now it shows.
+  if (f.classList.contains('open')) fitClamps(f)
+  convoDrawnKeys = [...convoOpen].join('|') + (S && S.run && S.run.isActive ? '|run:' + (S.run.note || '1') : '')
 })
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && convoOn && !e.target.closest('input, textarea')) closeConvo() })
+// Text reflows when the panel is resized, so which bodies run past the fold changes too.
+{
+  let cvListW = 0
+  new ResizeObserver(() => {
+    const list = el('cvList'), w = list.clientWidth
+    if (w === cvListW) return
+    cvListW = w
+    if (convoOn && w) fitClamps(list)
+  }).observe(el('cvList'))
+}
+// Escape closes the panel only when nothing above it is open: a menu, popover or dialog
+// takes that Escape for itself (the recipient menu sits over the panel).
+const overPanelOpen = () => el('modepop').style.display === 'block' || !menu.hidden || el('listpop').style.display === 'block' ||
+  pop !== null || modalFor !== null || settingsOpen || el('ask').classList.contains('open')
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && convoOn && !e.target.closest('input, textarea') && !overPanelOpen()) closeConvo() })
 
 // ------------------------------------------------------------ chats in the sidebar
 // Every chat /agent-flow was typed in has a workflow of its own: clicking one shows it
@@ -3780,6 +3854,7 @@ function chatList() {
       client: s.client || (sv && sv.client) || '',
       isCli: typeof s.isCli === 'boolean' ? s.isCli : Boolean(sv && sv.isCli),
       desktopSessionId: s.desktopSessionId || (sv && sv.desktopSessionId) || '',
+      claimed: Math.max(Number(s.claimed) || 0, Number(sv && sv.claimed) || 0),
       offline: false,
     })
   }
@@ -3799,6 +3874,8 @@ function chatList() {
     .filter(s => {
       if (!s || !s.id) return false
       const cAt = claimedAt(s)
+      // Only chats /agent-flow was used in: a live chat that never typed it stays out.
+      if (cAt <= 0) return false
       const dAt = Math.max(deletedChats.get(s.id) || 0, removedAt(s.id))
       if (dAt > 0 && cAt <= dAt) return false
       return true
@@ -3821,8 +3898,22 @@ let shownChat = null
 // Selection the user actually clicked (the server's iewing can lag behind).
 let selChat = (() => { try { return localStorage.getItem('agy-sel') || null } catch { return null } })()
 let switchFitRaf = 0
+let selSynced = false
+// Keeps the clicked chat and the chat on the canvas the same one, so the Messages panel
+// and its box never belong to another chat than the canvas. On load the remembered chat
+// is shown again if it is still open; after that, a switch made elsewhere is followed.
+function syncSelChat(v) {
+  if (!v) return
+  const keep = id => { selChat = id; try { localStorage.setItem('agy-sel', id) } catch {} }
+  if (!selSynced) {
+    selSynced = true
+    if (selChat && selChat !== v && chatList().some(c => c.id === selChat && !c.offline)) { send({ op: 'view', session: selChat }); return }
+    keep(v)
+  } else if (v !== shownChat && selChat !== v) keep(v)
+}
 function renderChats() {
   const v = (S && S.viewing) || ''
+  syncSelChat(v)
   // Runs go to the chat shown; another chat's workflow also fits the view to its cards.
   if (v && v !== shownChat) { chosen = new Map([[v, chosen.get(v) || '']]); saveChosen(); renderSess() }
   if (shownChat !== null && v !== shownChat) {
@@ -5175,23 +5266,32 @@ function convoSay() {
   if (!text && !panelTray.count()) return
   const files = panelTray.take()
   if (files === null) return
+  // The chat the user clicked, as run() uses: the server's viewing can lag behind.
   const chat = selChat || (S && S.viewing)
+  const to = cvTo.kind === 'claude' ? {} : { name: cvTo.name, type: cvTo.type || '', agentId: cvTo.agentId || '' }
+  const say = () => send({ op: 'say', session: chat, text, files, to })
   el('cvTask').value = ''
   el('cvTask').style.height = 'auto'
+  toast('Sent to ' + cvTo.name)
   // agy-inject: a chat message goes to the agent verbatim (no workflow wrapper).
-  // Only the workflow "Run" button asks for the prompt (see run()).
+  // Only the workflow "Run" button asks for the prompt (see run()). A message for one
+  // of its agents carries the same hand-on note the mod adds for Claude chats.
   if (!files.length && chat && isAgyChat(chat)) {
-    fetch('/api/agy', {
+    const how = to.agentId
+      ? `it has run in this chat (agent id ${to.agentId}): resume it`
+      : to.type ? `if it is not running yet, start it as agent type ${to.type} with the name "${to.name}"; if it is, resume it` : 'resume it'
+    const toAgy = text => fetch('/api/agy', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-flow-token': token },
       body: JSON.stringify({ chat, text, workflow: false }),
     })
+    toAgy(to.name ? `@${to.name}: ${text}\n\n(agent-flow: pass this message to ${to.name} word for word; ${how}. Then show me its reply.)` : text)
       .then(r => r.json())
-      .then(j => { if (!(j && j.ok)) send({ op: 'say', session: chat, text, files, to: cvTo.kind === 'claude' ? {} : { name: cvTo.name, type: cvTo.type || '', agentId: cvTo.agentId || '' } }) })
-      .catch(() => send({ op: 'say', session: chat, text, files, to: cvTo.kind === 'claude' ? {} : { name: cvTo.name, type: cvTo.type || '', agentId: cvTo.agentId || '' } }))
+      .then(j => { if (!(j && j.ok)) say() })
+      .catch(say)
     return
   }
-  send({ op: 'say', session: S && S.viewing, text, files, to: cvTo.kind === 'claude' ? {} : { name: cvTo.name, type: cvTo.type || '', agentId: cvTo.agentId || '' } })
+  say()
 }
 el('cvSend').addEventListener('click', convoSay)
 el('cvTask').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); convoSay() } })

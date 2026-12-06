@@ -262,7 +262,7 @@ function ownerRunnerOf(chatId) {
   if (client === 'opencode') return 'opencode'
   if (client === 'cursor') return 'cursor'
   if (client === 'zcode') return 'zcode'
-  if (client.includes('claude') || client === 'cli') return 'claude'
+  if (client.includes('claude') || client.includes('cli') || client.startsWith('sdk')) return 'claude'
   return 'claude'
 }
 async function deliverViaBridge(chatId, text, { workflow = false } = {}) {
@@ -790,17 +790,24 @@ async function handleOp(raw, rev) {
   }
   if (raw.op === 'say') {
     const chat = typeof raw.session === 'string' && raw.session ? raw.session : viewing
-    const typed = typeof raw.text === 'string' ? raw.text.trim() : ''
-    if (!typed) return
-    const item = { task: typed, text: typed, model: '', effort: '', from: '', plain: true }
-    appendExtMsg(chat, 'user', typed)
-    runs.set(chat, { ...(runs.get(chat) ?? emptyRun()), task: typed, isActive: true, note: 'Delivering message…' })
+    const said = typeof raw.text === 'string' ? raw.text.trim() : ''
+    const files = (Array.isArray(raw.files) ? raw.files : []).filter(f => typeof f === 'string' && f !== '').slice(0, 20)
+    if (!said && files.length === 0) return
+    // Keep what the panel chose: the attachments, and the agent it is for (as the mod does).
+    const attached = files.length === 0 ? '' : `\n\nAttached files (open each with the Read tool, which shows images too):\n${files.map(f => `- ${f}`).join('\n')}`
+    const name = raw.to && typeof raw.to === 'object' && typeof raw.to.name === 'string' ? raw.to.name.slice(0, 80) : ''
+    const typed = name === '' || name === 'Claude' || name === 'Main agent'
+      ? said + attached
+      : `@${name}: ${said}${attached}\n\n(agent-flow: pass this message to ${name} word for word, then show me its reply.)`
+    const item = { task: said, text: typed, model: '', effort: '', from: '', plain: true }
+    appendExtMsg(chat, 'user', name && name !== 'Claude' && name !== 'Main agent' ? `@${name}: ${said}` : said)
+    runs.set(chat, { ...(runs.get(chat) ?? emptyRun()), task: said, isActive: true, note: 'Delivering message…' })
     // Route strictly by owner: Antigravity -> agy-inject (workflow: false);
     // Claude/other sessions -> immediate delivery (never /api/agy, never queued).
     if (isAntigravityOwner(chat)) {
       const res = await deliverViaBridge(chat, typed, { workflow: false })
       if (res.ok) {
-        runs.set(chat, { ...(runs.get(chat) ?? emptyRun()), task: typed, isActive: true, note: 'Delivered through agy-inject' })
+        runs.set(chat, { ...(runs.get(chat) ?? emptyRun()), task: said, isActive: true, note: 'Delivered through agy-inject' })
         broadcast()
         return
       }

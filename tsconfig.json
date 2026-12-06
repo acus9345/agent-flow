@@ -1,3 +1,7 @@
 {
-  "extends": "./.claude-plugin/types/tsconfig.json"
+  "extends": "./.claude-plugin/types/tsconfig.json",
+  "compilerOptions": {
+    // hooks/prompts.ts imports './flow.ts' so tests/verify-collab.mjs can load it with plain Node.
+    "allowImportingTsExtensions": true
+  }
 }
