@@ -468,6 +468,10 @@ async function main() {
       if (!KINDS.includes(kind)) fail(`add what? One of: ${KINDS.join(', ')}`)
       const after = opt.after ? stepOf(flow, opt.after) : undefined
       const set = fieldsFrom(flow, opt)
+      if (kind === 'subagent' && set.runner === undefined) {
+        const sess = (state?.sessions || []).find(s => s.id === chat) || state?.savedChats?.[chat]
+        if (sess?.hookControlled || sess?.client === 'antigravity') set.runner = 'antigravity'
+      }
       const at = placeFor(flow, after)
       const squad = kind === 'squad' ? (set.squad ?? flow.squads[0]?.id ?? '') : ''
       const before = new Set(flow.nodes.map(n => n.id))

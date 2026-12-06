@@ -27,20 +27,8 @@ const ROOT = dirname(HERE)
 const HOME = homedir()
 const STATE_FILE = join(tmpdir(), 'agent-flow-agy-hook-state.json')
 
-const {
-  advisorsOf,
-  incoming,
-  loopsOf,
-  modelPhrase,
-  normalizeFlow,
-  ordered,
-  payloadText,
-  reportsOf,
-  runnerLabel,
-  squadOf,
-  stepNumbers,
-  teamOf,
-} = await import('./flow.ts')
+const { normalizeFlow } = await import('./flow.ts')
+const { everyPromptContext, runPrompt, workflowText } = await import('./prompts.ts')
 
 function emit(obj) {
   process.stdout.write(`${JSON.stringify(obj ?? {})}\n`)
@@ -158,64 +146,18 @@ function flowOf(store, chat) {
 }
 
 function buildWorkflowSummary(flow, chatId) {
-  const rootPosix = ROOT.replace(/\\/g, '/')
-  const runnerCli = `node "${rootPosix}/cli/run-local.mjs"`
-  const no = stepNumbers(flow)
-  const lines = []
-  for (const n of ordered(flow)) {
-    const num = no.get(n.id)
-    if (num === undefined) continue
-    const head = `${num}. ${n.title} [${n.id}]`
-    const instr = (n.prompt.trim() || n.task.trim() || n.title).replace(/\n/g, '\n   ')
-    if (n.kind === 'main') {
-      lines.push(`${head} — you, the main agent.\n   Instructions: ${instr}`)
-    } else if (n.kind === 'shell') {
-      lines.push(`${head} — shell command via run_command: ${n.command.trim() || '(none — report skipped)'}`)
-    } else if (n.kind === 'squad') {
-      const q = squadOf(flow, n)
-      const team = q ? teamOf(q, n).map(i => q.agents[i]).filter(Boolean) : []
-      const names = team.map((a, idx) => `${a.name}${q && teamOf(q, n)[idx] === q.leader ? ' (lead)' : ''} (${a.runner && a.runner !== 'claude' ? `${runnerLabel(a.runner)}:` : ''}${modelPhrase(a.model)})`).join(', ')
-      lines.push(`${head} — squad "${q?.name || n.title}": ${names || 'no members'}\n   Task: ${instr}`)
-    } else if (n.kind === 'discussion') {
-      const voices = n.participants.map(p => `${p.name}${p.role.trim() ? ` (${p.role.trim()})` : ''}`).join(', ')
-      lines.push(`${head} — discussion (${n.rounds} rounds): ${voices}\n   Topic: ${instr}`)
-    } else if (n.runner && n.runner !== 'antigravity') {
-      const mFlag = n.model && n.model !== 'inherit' ? ` --model ${n.model}` : ''
-      const roFlag = n.readOnly ? ' --read-only' : ''
-      lines.push(`${head} — external ${runnerLabel(n.runner)} agent via run_command: ${runnerCli} --runner ${n.runner}${mFlag}${roFlag} --prompt "..."\n   Instructions: ${instr}`)
-    } else {
-      lines.push(`${head} — subagent via invoke_subagent (${modelPhrase(n.model)}${n.readOnly ? ', read-only' : ''}).\n   Instructions: ${instr}`)
-    }
-    const ins = incoming(flow, n.id)
-    if (ins.length) {
-      lines.push(`   Comes after: ${ins.map(i => `step ${no.get(i.from.id)} (${i.from.title})${i.when ? ` if ${i.when}` : ''}`).join('; or ')}.`)
-    }
-    for (const a of advisorsOf(flow, n)) {
-      lines.push(`   Advisor: "${a.advisor.title}" [${a.advisor.id}] (${a.advisor.participants.map(p => p.name).join(', ')})${a.when ? ` when ${a.when}` : ''}.`)
-    }
-    for (const r of reportsOf(flow, n)) {
-      const hand = payloadText(r.payload)
-      lines.push(`   Report to: "${r.report.title}" [${r.report.id}]${r.when ? ` if ${r.when}` : ''}${hand ? ` (${hand})` : ''}.`)
-    }
-    for (const l of loopsOf(flow, n)) {
-      lines.push(`   Loop: ${l.wire.when ? `if ${l.wire.when}, ` : ''}back to step ${no.get(l.to.id)} (${l.to.title}), max ${l.wire.max} (on limit: ${l.wire.onLimit}).`)
-    }
-    if (n.askFirst) lines.push('   Ask user for approval before running this step.')
-  }
   const tools = autoToolsFor(chatId)
-  const extras = Array.isArray(flow.extraModels) && flow.extraModels.length ? `, plus enabled cross-agent models: ${flow.extraModels.join(', ')}` : ''
-  const autoBlock = flow.auto
-    ? `\n\nAuto mode is ON — REQUIRED:\n- Actively reshape this workflow on the canvas BEFORE executing and whenever the plan shifts using Agent Flow MCP \`flow_edit\` (with \`chat: "${chatId}"\`) or \`${tools.cli} <command>\` (read ${tools.guide} first).\n- Create/update squads and tailor every agent prompt, model (selector models: opus, sonnet, haiku, fable, inherit${extras}), effort, runner, tools, and skills to this task.\n- Use conditional ("if") next wires, bounded retry loop wires, ask (advisor) wires, report wires, and block merge/ungroup/save; run \`arrange\` after reshaping.\n- Follow team management and ToS guardrails in ${tools.guide}.`
-    : ''
-  return `${antigravityRuntimeNote(chatId)}\n\nSteps:\n${lines.length ? lines.join('\n') : '(No steps yet.)'}${autoBlock}`
+  return `${antigravityRuntimeNote(chatId)}\n\n${workflowText(flow, tools.runnerCli, 'antigravity')}`
 }
 
 function buildEveryPromptContext(flow, chatId) {
-  return `The user's Agent Flow workflow is set to "Every prompt" in this Antigravity chat. If this prompt is a substantive multi-step task (new feature, multi-file change, debugging, or review), execute it through the workflow below (treating the user's message as the task). For simple questions, casual chat, or trivial 1-2 line tweaks/follow-ups, ignore the workflow and answer or edit directly without reshaping the canvas or spawning subagents.\n\n${buildWorkflowSummary(flow, chatId)}`
+  const tools = autoToolsFor(chatId)
+  return `${antigravityRuntimeNote(chatId)}\n\n${everyPromptContext(flow, tools)}`
 }
 
 function buildRunPrompt(flow, chatId, task) {
-  return `Run the user's Agent Flow workflow on this task:\n\n<task>\n${task.trim()}\n</task>\n\n${buildWorkflowSummary(flow, chatId)}`
+  const tools = autoToolsFor(chatId)
+  return `${antigravityRuntimeNote(chatId)}\n\n${runPrompt(flow, task, '', '', tools)}`
 }
 
 function autoToolsFor(chatId) {
@@ -224,6 +166,7 @@ function autoToolsFor(chatId) {
     cli: `node "${rootPosix}/cli/af.mjs" --chat "${chatId}"`,
     guide: `${rootPosix}/cli/GUIDE.md`,
     runnerCli: `node "${rootPosix}/cli/run-local.mjs"`,
+    host: 'antigravity',
   }
 }
 
@@ -234,7 +177,6 @@ function antigravityRuntimeNote(chatId) {
     `- Report step progress using Agent Flow MCP tool \`flow_step\` (passing \`chat: "${chatId}"\`) or \`node "${rootPosix}/cli/af.mjs" --chat "${chatId}" step <id> running|done|failed|skipped --note "..."\`.`,
     `- For native Antigravity subagents, use \`invoke_subagent\` / \`send_message\`. For shell steps or steps routed to another local runtime (\`--runner\`), use \`run_command\`.`,
     `- To reshape the canvas live in Auto mode, call \`flow_edit\` (with \`chat: "${chatId}"\`) or \`node "${rootPosix}/cli/af.mjs" --chat "${chatId}" <command>\`.`,
-    `- When the user says "release it" / "ship it", run \`node "${rootPosix}/cli/af.mjs" release\` (add \`--bump patch\` or \`--commit\` if asked). It gates on \`install --check\` + \`ship --check\`, packs \`dist/agy-inject-<version>.zip\` with SHA256SUMS and release notes, and aborts before packing if a gate fails. Never pack or publish by hand, and report version/size/sha256 back.`,
   ].join('\n')
 }
 
@@ -471,8 +413,7 @@ async function main() {
   return emit({})
 }
 
-// Exported so the agy-inject bridge can build the SAME workflow prompt the hook
-// injects, instead of inventing its own wrapper.
+// Exported so callers and tests can reuse the exact same workflow prompt builders.
 export { buildRunPrompt, buildWorkflowSummary, flowOf, findStorePath, readJson }
 
 const isEntry = process.argv[1] ? pathToFileURL(process.argv[1]).href === import.meta.url : false

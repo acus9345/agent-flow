@@ -201,7 +201,7 @@ export const SQUAD_TEMPLATES: readonly { id: string; label: string; make: () => 
 
 export function defaultFlow(): Flow {
   return {
-    everyPrompt: true,
+    everyPrompt: false,
     squads: [exampleSquad(), coreTeam()],
     checkpoint: false,
     nodes: [
@@ -567,7 +567,7 @@ export function normalizeFlow(stored: unknown): Flow {
   return {
     nodes,
     edges: cleanEdges(nodes, edges),
-    everyPrompt: bool(stored.everyPrompt, true),
+    everyPrompt: bool(stored.everyPrompt, false),
     squads,
     checkpoint: bool(stored.checkpoint, false),
     ...(bool(stored.auto, false) ? { auto: true } : {}),
@@ -989,8 +989,22 @@ export function applyOp(flow: Flow, op: FlowOp): { flow: Flow; added?: string } 
     }
     case 'squad':
       return { flow: { ...flow, squads: squadOp(flow.squads, op) } }
-    case 'squad-agent':
-      return { flow: { ...flow, squads: flow.squads.map(q => (q.id === op.squad ? agentOp(q, op) : q)) } }
+    case 'squad-agent': {
+      const nextSquads = flow.squads.map(q => (q.id === op.squad ? agentOp(q, op) : q))
+      if (op.action !== 'remove') return { flow: { ...flow, squads: nextSquads } }
+      const target = flow.squads.find(q => q.id === op.squad)
+      if (target === undefined || target.agents.length <= 1 || op.index < 0 || op.index >= target.agents.length) {
+        return { flow: { ...flow, squads: nextSquads } }
+      }
+      const remappedNodes = flow.nodes.map(n => {
+        if (n.kind !== 'squad' || n.squad !== op.squad || !Array.isArray(n.members) || n.members.length === 0) return n
+        const members = n.members
+          .filter(m => m !== op.index)
+          .map(m => (m > op.index ? m - 1 : m))
+        return { ...n, members }
+      })
+      return { flow: { ...flow, squads: nextSquads, nodes: remappedNodes } }
+    }
   }
 }
 

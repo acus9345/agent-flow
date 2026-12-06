@@ -236,23 +236,6 @@ function buildInvocation(info, { prompt, model, effort, readOnly, conversationId
       return { command: info.path, args, stdin: prompt }
     }
     case 'antigravity': {
-      // agy-inject bridge: drive the running Antigravity app itself (persistent
-      // multi-turn session, live streaming) instead of shelling out to `agy`.
-      // Detected through the bridge heartbeat; force with AGY_USE_BRIDGE=1.
-      const bridgeAcp = join(HOME, 'Downloads', 'nothing', 'agy-inject', 'bin', 'agy-acp.mjs')
-      const beatFile = process.env.AGY_HEARTBEAT || join(HOME, 'Downloads', 'nothing', 'agy-inject', 'work', 'bridge.heartbeat')
-      let bridgeUp = process.env.AGY_USE_BRIDGE === '1'
-      if (!bridgeUp && existsSync(bridgeAcp) && existsSync(beatFile)) {
-        try {
-          const beat = JSON.parse(readFileSync(beatFile, 'utf8'))
-          bridgeUp = Date.now() - Number(beat.at) < 20000
-        } catch { bridgeUp = false }
-      }
-      if (bridgeUp && existsSync(bridgeAcp)) {
-        const args = [bridgeAcp, '-p', prompt, '--timeout', '900']
-        if (uuidOk) args.push('--conversation', String(conversationId).trim())
-        return { command: process.execPath, args, stdin: '' }
-      }
       const args = []
       if (uuidOk) args.push('--conversation', String(conversationId).trim())
       args.push('-p', prompt, '--print-timeout', '300s')
@@ -350,6 +333,26 @@ export function loadClaudeMemory(cwd = process.cwd()) {
   return ''
 }
 
+function killProcessTree(child) {
+  const pid = child?.pid
+  if (!pid) {
+    try { child.kill() } catch {}
+    return
+  }
+  if (IS_WIN) {
+    try {
+      execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 4000 })
+      return
+    } catch {}
+  } else {
+    try {
+      process.kill(-pid, 'SIGKILL')
+      return
+    } catch {}
+  }
+  try { child.kill('SIGKILL') } catch {}
+}
+
 /** Runs a one-shot prompt on a local coding agent and returns { ok, code, stdout, stderr }. */
 export async function runLocalAgent({ runner = 'claude', prompt = '', system = '', model = '', effort = '', readOnly = false, claudeMemory = true, conversationId = '', cwd = process.cwd(), timeoutMs = 300_000 }) {
   const info = resolveRunner(runner)
@@ -374,6 +377,7 @@ export async function runLocalAgent({ runner = 'claude', prompt = '', system = '
     return new Promise(resolve => {
       const child = spawn(inv.command, inv.args, {
         cwd,
+        detached: !IS_WIN,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
       })
@@ -383,7 +387,7 @@ export async function runLocalAgent({ runner = 'claude', prompt = '', system = '
       const timer = setTimeout(() => {
         if (done) return
         done = true
-        try { child.kill() } catch {}
+        killProcessTree(child)
         resolve({ ok: false, code: 124, stdout, stderr: (stderr ? stderr + '\n' : '') + `Timed out after ${Math.round(timeoutMs / 1000)}s` })
       }, timeoutMs)
 

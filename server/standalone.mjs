@@ -13,6 +13,7 @@ import { execFileSync, spawn } from 'node:child_process'
 
 const { detectLocalAgents, discoverLocalModels, runLocalAgent } = await import('../cli/run-local.mjs')
 const { itemsFrom, slim, splitBack } = await import('../hooks/transcript.ts')
+const { runPrompt } = await import('../hooks/prompts.ts')
 const {
   advisorsOf,
   applyOp,
@@ -188,28 +189,13 @@ function readTranscriptItems(chatId) {
 }
 
 function buildStandaloneRunPrompt(flow, chatId, task, from = '') {
-  const cli = `node "${join(ROOT, 'cli', 'af.mjs')}" --chat "${chatId}"`
-  const guide = join(ROOT, 'cli', 'GUIDE.md')
-  const no = stepNumbers(flow)
-  const steps = ordered(flow)
-  const lines = steps.map(n => {
-    const tag = no.has(n.id) ? `#${no.get(n.id)}` : 'off'
-    const bits = [n.kind]
-    if (n.kind === 'subagent') bits.push(`${n.runner && n.runner !== 'claude' ? `${n.runner}:` : ''}${n.model}${n.effort ? ` ${n.effort}` : ''}${n.readOnly ? ', read-only' : ', can edit'}`)
-    if (n.kind === 'squad') {
-      const q = flow.squads.find(x => x.id === n.squad)
-      if (q) bits.push(`squad ${q.id}: ${teamOf(q, n).map(i => q.agents[i]?.name).join(', ')}`)
-    }
-    const advs = advisorsOf(flow, n).map(a => `${a.advisor.title}${a.when ? ` (${a.when})` : ''}`)
-    const reps = reportsOf(flow, n).map(r => `${r.report.title}${r.when ? ` (${r.when})` : ''}`)
-    return `- ${tag} [${n.id}] "${n.title}" (${bits.join('; ')})${n.task.trim() ? `: ${n.task.trim()}` : ''}${advs.length ? ` | Advisor: ${advs.join(', ')}` : ''}${reps.length ? ` | Report to: ${reps.join(', ')}` : ''}`
-  })
-  const extras = Array.isArray(flow.extraModels) && flow.extraModels.length ? `, plus enabled cross-agent models: ${flow.extraModels.join(', ')}` : ''
-  const autoBlock = flow.auto
-    ? `\n\nAuto mode is ON — REQUIRED:\n- Actively reshape the workflow on the canvas BEFORE executing and whenever the plan shifts using \`${cli} <command>\` (read ${guide} first).\n- Create/update squads and tailor every member/subagent prompt, model (any model in the selector: opus, sonnet, haiku, fable, inherit${extras}), effort, runner, tools, and skills to this task.\n- Use conditional ("if") next wires, bounded retry loop wires, ask (advisor) wires, report wires, and block merge/ungroup/save; run \`arrange\` after reshaping.\n- Report live step progress via \`flow_step\` (or \`${cli} step <id> running|done|failed|skipped --note "..."\`), and report whole-workflow \`done\` at the end.`
-    : `\n\nFollow the workflow steps above in order and report progress for each step via \`flow_step\` (or \`${cli} step <id> running|done|failed|skipped --note "..."\`), then whole-workflow \`done\` at the end.`
-  const resume = from ? `\n\nStart at step [${from}] and skip earlier steps.` : ''
-  return `Task:\n${task}\n\nWorkflow (chat ${chatId}):\n${lines.length ? lines.join('\n') : '(No steps yet.)'}${resume}${autoBlock}`
+  const rootPosix = ROOT.replace(/\\/g, '/')
+  const tools = {
+    cli: `node "${rootPosix}/cli/af.mjs" --chat "${chatId}"`,
+    guide: `${rootPosix}/cli/GUIDE.md`,
+    runnerCli: `node "${rootPosix}/cli/run-local.mjs"`,
+  }
+  return runPrompt(flow, task, from, '', tools)
 }
 
 /**
@@ -249,13 +235,14 @@ function runDirectFallback(chatId, item) {
   }
   runs.set(chatId, { ...(runs.get(chatId) ?? emptyRun()), task: item.task, isActive: true, note: `Running in ${ready.label}…` })
   broadcast()
+  const targetCwd = liveSessions.get(chatId)?.cwd || store.savedChats?.[chatId]?.cwd || store.agySessions?.[chatId]?.cwd || process.cwd()
   void runLocalAgent({
     runner: ready.id,
     prompt: item.text,
     model: item.model || '',
     effort: item.effort || '',
     conversationId: ready.id === 'antigravity' ? chatId : '',
-    cwd: process.cwd(),
+    cwd: existsSync(targetCwd) ? targetCwd : process.cwd(),
   }).then(res => {
     const reply = (res.stdout || res.stderr || '').trim()
     if (reply) appendExtMsg(chatId, 'assistant', reply)
@@ -592,7 +579,7 @@ async function handleOp(raw, rev) {
   if (raw.op === 'reset-run') {
     const chat = typeof raw.session === 'string' && raw.session ? raw.session : viewing
     const cur = runs.get(chat)
-    if (cur && !cur.isActive && Object.keys(cur.steps || {}).length > 0) {
+    if (cur && !cur.isActive && Object.keys(cur.statuses || {}).length > 0) {
       runs.set(chat, emptyRun())
       broadcast()
     }

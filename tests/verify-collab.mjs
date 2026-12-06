@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const ROOT = path.dirname(HERE)
+
+const flowMod = await import(pathToFileURL(path.join(ROOT, 'hooks', 'flow.ts')).href)
+const promptsMod = await import(pathToFileURL(path.join(ROOT, 'hooks', 'prompts.ts')).href)
+
+const { applyOp, defaultFlow, emptyRun, markRun, markStep, normalizeFlow } = flowMod
+const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = promptsMod
+
+// 1. Default mode = Workflow (auto off), default trigger = On send (everyPrompt: false)
+{
+  const df = defaultFlow()
+  assert.equal(Boolean(df.auto), false, 'defaultFlow should default to Workflow (auto off)')
+  assert.equal(df.everyPrompt, false, 'defaultFlow should default to On send (everyPrompt: false)')
+  const nf = normalizeFlow({ nodes: [], edges: [] })
+  assert.equal(Boolean(nf.auto), false)
+  assert.equal(nf.everyPrompt, false)
+  console.log('PASS 1: defaultFlow & normalizeFlow defaults')
+}
+
+// 2. Squad agent removal remaps node.members indices without corruption
+{
+  let f = defaultFlow()
+  const squad = f.squads.find(q => q.id === 'core-team')
+  assert.ok(squad && squad.agents.length >= 5, 'core-team should have >= 5 agents')
+  // Add a squad step selecting indices [0, 2, 4]
+  f = applyOp(f, { op: 'add', kind: 'squad', x: 0, y: 0 }).flow
+  const sqNode = f.nodes.find(n => n.kind === 'squad' && n.id !== 'review')
+  f = applyOp(f, { op: 'patch', id: sqNode.id, set: { squad: 'core-team', members: [0, 2, 4] } }).flow
+  // Remove index 1 (before 2 and 4) -> [0, 2, 4] must become [0, 1, 3]
+  f = applyOp(f, { op: 'squad-agent', squad: 'core-team', action: 'remove', index: 1 }).flow
+  const updated = f.nodes.find(n => n.id === sqNode.id)
+  assert.deepEqual(updated.members, [0, 1, 3], 'removing squad agent index 1 should shift members [0,2,4] -> [0,1,3]')
+  // Remove index 1 (which IS in members) -> [0, 1, 3] must become [0, 2]
+  f = applyOp(f, { op: 'squad-agent', squad: 'core-team', action: 'remove', index: 1 }).flow
+  const updated2 = f.nodes.find(n => n.id === sqNode.id)
+  assert.deepEqual(updated2.members, [0, 2], 'removing selected member index 1 should drop it and shift 3 -> 2')
+  console.log('PASS 2: squad-agent removal remaps node.members indices')
+}
+
+// 3. Fan-in wording & no doubled "if if" / "when when"
+{
+  let f = normalizeFlow({
+    nodes: [
+      { id: 'a', title: 'Worker A', kind: 'subagent', task: 'Do A', x: 0, y: 0 },
+      { id: 'b', title: 'Worker B', kind: 'subagent', task: 'Do B', x: 0, y: 120 },
+      { id: 'join', title: 'Join & Verify', kind: 'shell', command: 'npm test', x: 300, y: 60 },
+      { id: 'rev', title: 'Reviewer', kind: 'subagent', readOnly: true, runner: 'codex', model: 'codex:gpt-5', effort: 'high', task: 'Review', x: 600, y: 60 },
+      { id: 'adv', title: 'Arch Desk', kind: 'advisor', participants: [{ name: 'Architect', model: 'opus', role: 'Design' }], x: 300, y: -120 },
+    ],
+    edges: [
+      { from: 'a', to: 'join', kind: 'next', when: '', payload: '', askBack: false },
+      { from: 'b', to: 'join', kind: 'next', when: '', payload: '', askBack: false },
+      { from: 'join', to: 'rev', kind: 'next', when: 'if PASS', payload: 'diff', askBack: false },
+      { from: 'rev', to: 'a', kind: 'loop', when: 'if FAIL', max: 2, onLimit: 'ask', payload: 'failures', askBack: false },
+      { from: 'adv', to: 'a', kind: 'advise', when: 'when architecture is unclear' },
+    ],
+    everyPrompt: false,
+    auto: true,
+    squads: defaultFlow().squads,
+  })
+  const txt = workflowText(f, 'node cli/run-local.mjs')
+  assert.ok(txt.includes('Comes after: ALL of: step 1 (Worker A), step 2 (Worker B).'), 'plain fan-in should say ALL of:')
+  assert.ok(!txt.includes('if if '), 'must never emit doubled "if if "')
+  assert.ok(!txt.includes('when when '), 'must never emit doubled "when when "')
+  assert.ok(txt.includes('--effort high'), 'externalRunHint should include --effort')
+  assert.ok(txt.includes('--prompt-file'), 'externalRunHint should recommend --prompt-file')
+  assert.ok(txt.includes('Advisors:'), 'advisor rule should be present via graph predicate')
+  console.log('PASS 3: fan-in wording, condition dedup, externalRunHint, graph predicates')
+}
+
+// 4. Brittle substring check regression: task text containing "   Talks with " must NOT trigger ASK_BACK
+{
+  const f = normalizeFlow({
+    nodes: [{ id: 'm', title: 'Main', kind: 'main', task: 'Check why\n   Talks with earlier\nappeared', x: 0, y: 0 }],
+    edges: [],
+    squads: [],
+  })
+  const txt = workflowText(f)
+  assert.ok(!txt.includes('Talking between steps:'), 'literal task text must not false-trigger ASK_BACK rules')
+  console.log('PASS 4: no substring false-trigger on workflowText rules')
+}
+
+// 5. Squad prompt includes SendMessage handle and structured CHANGED/VERIFIED/OPEN_RISKS/VERDICT footer
+{
+  const q = defaultFlow().squads[0]
+  const leadP = squadAgentPrompt(q, q.leader)
+  const memP = squadAgentPrompt(q, q.leader === 0 ? 1 : 0)
+  assert.ok(leadP.includes('[SendMessage: "sq-'), 'squad prompt should list SendMessage agent handles')
+  assert.ok(leadP.includes('CHANGED') && leadP.includes('VERIFIED') && leadP.includes('OPEN_RISKS') && leadP.includes('VERDICT: PASS or VERDICT: FAIL'))
+  assert.ok(memP.includes('CHANGED') && memP.includes('VERIFIED') && memP.includes('OPEN_RISKS'))
+  console.log('PASS 5: squadAgentPrompt SendMessage handle & structured worker footer')
+}
+
+// 6. Auto mode prompt & Every prompt guard
+{
+  const f = normalizeFlow({ nodes: [], edges: [], auto: true, everyPrompt: true, squads: [] })
+  const tools = { cli: 'node af.mjs', guide: 'cli/GUIDE.md', runnerCli: 'node run-local.mjs' }
+  const rp = runPrompt(f, 'Build feature X', '', '', tools)
+  const ep = everyPromptContext(f, tools)
+  assert.ok(rp.includes('deterministic `shell` verification') && rp.includes('CHANGED / VERIFIED / OPEN_RISKS / VERDICT'))
+  assert.ok(ep.includes('trivial 1-2 line edits/follow-ups'))
+  console.log('PASS 6: autoText & everyPromptContext guards')
+}
+
+// 7. Static hygiene checks across repo
+{
+  const reg = fs.readFileSync(path.join(ROOT, 'hooks', 'register.tsx'), 'utf8')
+  assert.ok(!reg.includes('curRun.steps'), 'register.tsx must use curRun.statuses, not curRun.steps')
+  assert.ok(reg.includes('VERDICT:\\s*(PASS|FAIL)'), 'register.tsx must detect VERDICT: FAIL on subagent turn.complete')
+
+  const st = fs.readFileSync(path.join(ROOT, 'server', 'standalone.mjs'), 'utf8')
+  assert.ok(!st.includes('cur.steps'), 'standalone.mjs must use cur.statuses, not cur.steps')
+
+  for (const rel of ['hooks/agy-hook.mjs', 'cli/GUIDE.md', 'cli/run-local.mjs']) {
+    const content = fs.readFileSync(path.join(ROOT, rel), 'utf8')
+    assert.ok(!content.includes('agy-inject'), `${rel} must not contain stale agy-inject references`)
+  }
+  console.log('PASS 7: static hygiene checks (statuses, VERDICT: FAIL, zero agy-inject leakage)')
+}
+
+// 8. Syntax checks for all MJS files & editor.html inline JS
+{
+  for (const rel of ['server/standalone.mjs', 'server/mcp-server.mjs', 'hooks/agy-hook.mjs', 'cli/run-local.mjs', 'cli/af.mjs']) {
+    execFileSync(process.execPath, ['--check', path.join(ROOT, rel)], { stdio: 'inherit' })
+  }
+  const html = fs.readFileSync(path.join(ROOT, 'server', 'editor.html'), 'utf8')
+  for (const m of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(m[1])
+  console.log('PASS 8: JS & editor.html syntax checks')
+}
+
+console.log('\nALL COLLABORATION TESTS PASSED')

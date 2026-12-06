@@ -1745,7 +1745,10 @@ export const register: Register = on => {
         for (const t of talkLines(answer)) r = addMessage(r, { at, from: owner.who, to: t.to, kind: t.kind, step: owner.step, text: t.text })
         return r
       })
-      const status: NodeStatus = e.isAborted || e.reason === 'error' ? 'failed' : 'done'
+      const verdicts = [...answer.matchAll(/^\s*VERDICT:\s*(PASS|FAIL)\b/gim)]
+      const lastVerdict = verdicts.at(-1)?.[1]?.toUpperCase()
+      const hasFailVerdict = lastVerdict === 'FAIL'
+      const status: NodeStatus = e.isAborted || e.reason === 'error' || hasFailVerdict ? 'failed' : 'done'
       const used = e.usage === undefined ? 0 : e.usage.input_tokens + e.usage.output_tokens + e.usage.cache_creation_input_tokens
       const now = Date.now()
       await setRun($, run => {
@@ -1822,7 +1825,7 @@ export const register: Register = on => {
     const flow = await read($, flowAtom)
     if (claimedAt === 0 || flow.everyPrompt !== true || (!flow.auto && !flow.nodes.some(n => n.enabled))) return next(e)
     const curRun = await read($, runAtom)
-    if (!curRun.isActive && Object.keys(curRun.steps).length > 0) {
+    if (!curRun.isActive && Object.keys(curRun.statuses).length > 0) {
       await setRun($, () => emptyRun())
     }
 

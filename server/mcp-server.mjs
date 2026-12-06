@@ -540,8 +540,10 @@ const TOOLS = [
         prompt: { type: 'string', description: 'Task prompt to send to the local agent.' },
         system: { type: 'string', description: 'Optional role / system instructions prepended to the prompt.' },
         model: { type: 'string', description: 'Optional model override.' },
+        effort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max'], description: 'Optional reasoning effort.' },
         readOnly: { type: 'boolean', description: 'Run read-only / no file edits.' },
         cwd: { type: 'string', description: 'Working directory (defaults to current directory).' },
+        timeoutMs: { type: 'number', description: 'Optional timeout in milliseconds (default 300000).' },
       },
       required: ['runner', 'prompt'],
     },
@@ -812,8 +814,10 @@ async function handleRequest(msg) {
         prompt: String(args.prompt || ''),
         system: typeof args.system === 'string' ? args.system : '',
         model: typeof args.model === 'string' ? args.model : '',
+        effort: typeof args.effort === 'string' ? args.effort : '',
         readOnly: Boolean(args.readOnly),
         cwd: typeof args.cwd === 'string' && args.cwd ? args.cwd : process.cwd(),
+        timeoutMs: typeof args.timeoutMs === 'number' && args.timeoutMs > 0 ? args.timeoutMs : 300_000,
       })
       const out = [res.stdout, res.stderr ? `[stderr]\n${res.stderr}` : ''].filter(Boolean).join('\n\n') || `(exited with code ${res.code})`
       return respond(id, {

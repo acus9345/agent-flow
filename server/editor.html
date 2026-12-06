@@ -572,9 +572,10 @@
   .ag .ag-mem { margin-left: 2px; transform: scale(0.86); }
   .ag-edit { display: flex; flex-direction: column; gap: 6px; padding: 8px 8px 10px 26px; min-width: 0; }
   .ag-edit .r { display: flex; gap: 8px; align-items: center; }
-  .ag-edit .r > span { color: var(--muted); font-size: 12px; flex: 1; }
+  .ag-edit .r:has(> select) { align-items: baseline; }
+  .ag-edit .r > span { color: var(--muted); font-size: 12px; flex: 1; min-width: 0; }
   .ag-edit .r.off, .ag .switch.off { opacity: 0.45; }
-  .ag-edit select { width: auto; padding: 3px 22px 3px 8px; font-size: 12px; }
+  .ag-edit select { width: 176px; min-width: 176px; max-width: 176px; height: 26px; padding: 0 24px 0 8px; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; }
   .ag-edit textarea { resize: none; min-height: 48px; overflow: hidden; font-size: 12.5px; }
   .ag-edit .btns { display: flex; gap: 6px; }
   .ag-edit .btns button { padding: 3px 10px; font-size: 12px; }
@@ -1246,7 +1247,7 @@
   .srow input[type=checkbox] { margin: 0; accent-color: var(--claude); }
   .srow .sl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .srow .sm { grid-column: 2 / 4; color: var(--dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .srow select { width: auto; padding: 2px 22px 2px 7px; font-size: 12px; }
+  .srow select { width: 132px; min-width: 132px; max-width: 132px; height: 24px; padding: 0 22px 0 7px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
   .srow .picks { display: flex; gap: 4px; }
   .srow .use { color: var(--success); font-size: 11px; margin-left: 6px; }
   #spop .none { color: var(--muted); padding: 8px 6px; }
