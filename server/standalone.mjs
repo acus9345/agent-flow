@@ -909,6 +909,29 @@ const server = createServer((req, res) => {
     })
     return
   }
+  // agy-inject: clipboard/drag uploads. The page POSTs the raw file body here
+  // and gets back { path }; without this route every paste fails with
+  // "Couldn't add image.png: upload failed".
+  if (u.pathname === '/api/upload' && req.method === 'POST') {
+    const name = u.searchParams.get('name') || 'file'
+    const chunks = []
+    req.on('data', (chunk) => chunks.push(chunk))
+    req.on('end', () => {
+      try {
+        const dir = join(homedir(), 'AppData', 'Local', 'Temp', 'agent-flow-files')
+        mkdirSync(dir, { recursive: true })
+        const clean = String(name).replace(/[^A-Za-z0-9._-]/g, '').replace(/^\.+/, '').slice(0, 80) || 'file'
+        const file = join(dir, `${Date.now()}-${clean}`)
+        writeFileSync(file, Buffer.concat(chunks))
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, path: file }))
+      } catch (err) {
+        res.writeHead(500, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }))
+      }
+    })
+    return
+  }
   if (u.pathname === '/api/op' && req.method === 'POST') {
     let body = ''
     req.setEncoding('utf8')
