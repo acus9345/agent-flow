@@ -564,6 +564,9 @@ export function normalizeFlow(stored: unknown): Flow {
   const extraModels = Array.isArray(stored.extraModels)
     ? [...new Set(stored.extraModels.filter((x): x is string => typeof x === 'string').map(x => x.trim().slice(0, 120)).filter(Boolean))].slice(0, 64)
     : []
+  const disabledModels = Array.isArray(stored.disabledModels)
+    ? [...new Set(stored.disabledModels.filter((x): x is string => typeof x === 'string').map(x => x.trim().slice(0, 120)).filter(Boolean))].slice(0, 64)
+    : []
   return {
     nodes,
     edges: cleanEdges(nodes, edges),
@@ -573,6 +576,7 @@ export function normalizeFlow(stored: unknown): Flow {
     ...(bool(stored.auto, false) ? { auto: true } : {}),
     ...(stored.tailorHandoff === false ? { tailorHandoff: false } : {}),
     ...(extraModels.length > 0 ? { extraModels } : {}),
+    ...(disabledModels.length > 0 ? { disabledModels } : {}),
     ...memoryFrom(stored.memory),
     ...(blocks.length > 0 ? { blocks } : {}),
     ...(library.length > 0 ? { library } : {}),
@@ -818,6 +822,7 @@ export type FlowOp =
   | { op: 'auto'; on: boolean }
   | { op: 'tailor-handoff'; on: boolean }
   | { op: 'extra-models'; models: string[] }
+  | { op: 'disabled-models'; models: string[] }
   | { op: 'memory'; team?: boolean; subagents?: boolean }
   | { op: 'squad'; action: 'add' | 'patch' | 'remove'; id: string; set: Record<string, unknown> }
   | { op: 'squad-agent'; action: 'add' | 'patch' | 'remove' | 'lead'; squad: string; index: number; set: Record<string, unknown> }
@@ -886,6 +891,12 @@ export function parseOp(raw: unknown): FlowOp | undefined {
         ? [...new Set(raw.models.filter((x): x is string => typeof x === 'string').map(x => x.trim().slice(0, 120)).filter(Boolean))].slice(0, 64)
         : []
       return { op: 'extra-models', models }
+    }
+    case 'disabled-models': {
+      const models = Array.isArray(raw.models)
+        ? [...new Set(raw.models.filter((x): x is string => typeof x === 'string').map(x => x.trim().slice(0, 120)).filter(Boolean))].slice(0, 64)
+        : []
+      return { op: 'disabled-models', models }
     }
     case 'memory':
       return { op: 'memory', ...(typeof raw.team === 'boolean' ? { team: raw.team } : {}), ...(typeof raw.subagents === 'boolean' ? { subagents: raw.subagents } : {}) }
@@ -966,7 +977,7 @@ export function applyOp(flow: Flow, op: FlowOp): { flow: Flow; added?: string } 
       return { flow: autoLayout(flow) }
     case 'reset':
       // The squads are the person's: a reset of the steps keeps them.
-      return { flow: { ...defaultFlow(), everyPrompt: flow.everyPrompt, squads: flow.squads, checkpoint: flow.checkpoint, ...(flow.auto ? { auto: true } : {}), ...(flow.tailorHandoff === false ? { tailorHandoff: false } : {}), ...(flow.extraModels?.length ? { extraModels: flow.extraModels } : {}), ...(flow.memory ? { memory: flow.memory } : {}), ...(flow.library ? { library: flow.library } : {}) } }
+      return { flow: { ...defaultFlow(), everyPrompt: flow.everyPrompt, squads: flow.squads, checkpoint: flow.checkpoint, ...(flow.auto ? { auto: true } : {}), ...(flow.tailorHandoff === false ? { tailorHandoff: false } : {}), ...(flow.extraModels?.length ? { extraModels: flow.extraModels } : {}), ...(flow.disabledModels?.length ? { disabledModels: flow.disabledModels } : {}), ...(flow.memory ? { memory: flow.memory } : {}), ...(flow.library ? { library: flow.library } : {}) } }
     case 'every':
       return { flow: { ...flow, everyPrompt: op.on } }
     case 'checkpoint':
@@ -982,6 +993,10 @@ export function applyOp(flow: Flow, op: FlowOp): { flow: Flow; added?: string } 
     case 'extra-models': {
       const { extraModels: _was, ...rest } = flow
       return { flow: op.models.length > 0 ? { ...rest, extraModels: op.models } : rest }
+    }
+    case 'disabled-models': {
+      const { disabledModels: _was, ...rest } = flow
+      return { flow: op.models.length > 0 ? { ...rest, disabledModels: op.models } : rest }
     }
     case 'memory': {
       const was = flow.memory ?? { team: false, subagents: false }

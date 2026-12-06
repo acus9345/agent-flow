@@ -167,10 +167,15 @@ export type Flow = {
   tailorHandoff?: boolean
   /**
    * Extra cross-agent models selected in Settings (stored as `<runner>:<modelId>`,
-   * e.g. `antigravity:gemini-3.1-pro` or `claude:opus`) so they always appear in
-   * every model selector alongside the current session's models. Empty/omitted = session models only.
+   * e.g. `antigravity:Gemini 4 Neon` or `claude:opus`) so they appear in every model
+   * selector alongside the active session's own models. Empty/omitted = session models only.
    */
   extraModels?: string[]
+  /**
+   * Session-level disabled models (stored as `<runner>:<modelId>`). Models belonging to
+   * the active session's runtime are shown by default and can be turned off per session here.
+   */
+  disabledModels?: string[]
   /** Blocks of merged cards. */
   blocks?: FlowBlock[]
   /** Blocks saved to the sidebar to place again. */

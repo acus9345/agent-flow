@@ -10,7 +10,7 @@ const ROOT = path.dirname(HERE)
 const flowMod = await import(pathToFileURL(path.join(ROOT, 'hooks', 'flow.ts')).href)
 const promptsMod = await import(pathToFileURL(path.join(ROOT, 'hooks', 'prompts.ts')).href)
 
-const { applyOp, defaultFlow, emptyRun, markRun, markStep, normalizeFlow } = flowMod
+const { applyOp, defaultFlow, emptyRun, markRun, markStep, normalizeFlow, parseOp } = flowMod
 const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = promptsMod
 
 // 1. Default mode = Workflow (auto off), default trigger = On send (everyPrompt: false)
@@ -133,6 +133,30 @@ const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = prompt
   const html = fs.readFileSync(path.join(ROOT, 'server', 'editor.html'), 'utf8')
   for (const m of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(m[1])
   console.log('PASS 8: JS & editor.html syntax checks')
+}
+
+// 9. Per-session disabledModels op, normalization, reset preservation & host-aware autoText
+{
+  const base = defaultFlow()
+  const op = parseOp({ op: 'disabled-models', models: ['antigravity:Orchestrator (Argon)', 'antigravity:Orchestrator (Argon)', ''] })
+  assert.deepEqual(op, { op: 'disabled-models', models: ['antigravity:Orchestrator (Argon)'] })
+  const r1 = applyOp(base, op)
+  assert.deepEqual(r1.flow.disabledModels, ['antigravity:Orchestrator (Argon)'])
+  const norm = normalizeFlow(r1.flow)
+  assert.deepEqual(norm.disabledModels, ['antigravity:Orchestrator (Argon)'])
+  const reset = applyOp(norm, { op: 'reset' })
+  assert.deepEqual(reset.flow.disabledModels, ['antigravity:Orchestrator (Argon)'], 'reset must preserve per-session disabledModels')
+  const agyAuto = runPrompt(
+    { ...norm, auto: true, extraModels: ['claude:opus'] },
+    'test task',
+    '',
+    '',
+    { cli: 'node cli/af.mjs', guide: 'cli/GUIDE.md', host: 'antigravity' },
+  )
+  assert.ok(agyAuto.includes('all enabled antigravity session models + inherit'), 'autoText must list host session models for Antigravity')
+  assert.ok(agyAuto.includes('claude:opus'), 'autoText must include enabled cross-agent models')
+  assert.ok(!agyAuto.includes('session models (opus, sonnet, haiku, fable, inherit)'), 'Antigravity autoText must not hardcode Claude aliases as session models')
+  console.log('PASS 9: per-session disabledModels & host-aware model roster')
 }
 
 console.log('\nALL COLLABORATION TESTS PASSED')

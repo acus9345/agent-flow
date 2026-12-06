@@ -3063,12 +3063,12 @@ function agentEditor(q, a, i) {
   sel.addEventListener('change', async () => {
     const prevModel = a.model
     const prevRunner = a.runner || 'claude'
-    const r = selectedModelRunner(sel) || inferredRunner(sel.value, '')
+    const r = sel.value === 'inherit' ? prevRunner : (selectedModelRunner(sel) || inferredRunner(sel.value, ''))
     if (!(await confirmRuntimeSwitch(prevRunner, r, a.name))) { sel.value = prevModel; return }
-    const set = { model: sel.value, ...(r ? { runner: r === 'claude' ? null : r } : {}) }
+    const set = { model: sel.value, ...(sel.value === 'inherit' ? {} : (r ? { runner: r === 'claude' ? null : r } : {})) }
     sqSend({ op: 'squad-agent', action: 'patch', squad: q.id, index: i, set }, () => {
       a.model = sel.value
-      if (r) { if (r === 'claude') delete a.runner; else a.runner = r; runSel.value = r }
+      if (sel.value !== 'inherit' && r) { if (r === 'claude') delete a.runner; else a.runner = r; runSel.value = r }
     })
   })
   const eff = effortSelect(a.effort || '', 'default')
@@ -3831,6 +3831,11 @@ function renderChats() {
       switchFitRaf = requestAnimationFrame(() => { if (!camTouched) fit(false) })
     })
     if (!REDUCED) world.animate([{ opacity: 0.2 }, { opacity: 1 }], { duration: 200, easing: 'ease-out' })
+    shownChat = v
+    renderNodes()
+    renderSide()
+    renderSubs()
+    if (settingsOpen && settingsTab === 'models') renderSettingsBody(true)
   }
   shownChat = v
   const curSess = ((S && S.sessions) || []).find(x => x.id === v)
@@ -3991,10 +3996,10 @@ function subEditor(n) {
   sel.addEventListener('change', async () => {
     const prevModel = n.model
     const prevRunner = n.runner || 'claude'
-    const r = selectedModelRunner(sel) || inferredRunner(sel.value, '')
+    const r = sel.value === 'inherit' ? prevRunner : (selectedModelRunner(sel) || inferredRunner(sel.value, ''))
     if (!(await confirmRuntimeSwitch(prevRunner, r, n.title))) { sel.value = prevModel; return }
-    const set = { model: sel.value, ...(r ? { runner: r === 'claude' ? null : r } : {}) }
-    if (r) runSel.value = r
+    const set = { model: sel.value, ...(sel.value === 'inherit' ? {} : (r ? { runner: r === 'claude' ? null : r } : {})) }
+    if (sel.value !== 'inherit' && r) runSel.value = r
     patch(n.id, set)
   })
   const eff = effortSelect(n.effort || '', 'default')
@@ -4056,7 +4061,39 @@ const catalogModels = () => {
   return fetchedCatalogModels
 }
 const modelKeyOf = (runner, value) => `${runner}:${value}`
+function activeSessionRunner() {
+  const v = S && S.viewing
+  const s = ((S && S.sessions) || []).find(x => x.id === v) || (S && S.savedChats && S.savedChats[v]) || null
+  if (!s) return 'claude'
+  if (s.hookControlled) return 'antigravity'
+  const c = String(s.client || '').toLowerCase()
+  if (c === 'antigravity' || c === 'agy') return 'antigravity'
+  if (c === 'codex') return 'codex'
+  if (c === 'opencode') return 'opencode'
+  if (c === 'dsh' || c === 'deepseek') return 'dsh'
+  if (c === 'cursor') return 'cursor'
+  if (c === 'zcode') return 'zcode'
+  const m = String(s.model || '').toLowerCase()
+  if (/antigravity|\bagy\b/.test(m)) return 'antigravity'
+  if (/codex/.test(m)) return 'codex'
+  if (/opencode/.test(m)) return 'opencode'
+  if (/\bdsh\b|deepseek/.test(m)) return 'dsh'
+  if (/cursor/.test(m)) return 'cursor'
+  if (/zcode/.test(m)) return 'zcode'
+  return 'claude'
+}
 function extraModelsList() { return Array.isArray(flow && flow.extraModels) ? flow.extraModels : [] }
+function disabledModelsList() { return Array.isArray(flow && flow.disabledModels) ? flow.disabledModels : [] }
+function sessionCatalogModels(host = activeSessionRunner()) {
+  const cat = catalogModels().filter(m => m.runner === host)
+  if (cat.length) return cat.map(m => ({ runner: host, value: m.value, label: m.label || m.value, key: modelKeyOf(host, m.value) }))
+  if (host === 'claude') {
+    return ((S && S.models) || [])
+      .filter(m => m.value !== 'inherit')
+      .map(m => ({ runner: 'claude', value: m.value, label: m.value, key: modelKeyOf('claude', m.value) }))
+  }
+  return []
+}
 function parseModelKey(key) {
   const idx = String(key || '').indexOf(':')
   const runner = idx > 0 ? key.slice(0, idx) : 'claude'
@@ -4065,18 +4102,31 @@ function parseModelKey(key) {
   return { key: modelKeyOf(runner, value), runner, value, label: known ? known.label : value }
 }
 function modelChoices(currentValue, includeInherit = true) {
-  const base = ((S && S.models) || []).filter(m => includeInherit || m.value !== 'inherit')
-  const out = base.map(m => ({ value: m.value, label: m.value, runner: '' }))
-  const seen = new Set(out.map(m => m.value))
+  const host = activeSessionRunner()
+  const disabled = new Set(disabledModelsList())
+  const out = []
+  const seen = new Set()
+  if (includeInherit) {
+    out.push({ value: 'inherit', label: 'inherit', runner: '' })
+    seen.add('inherit')
+  }
+  for (const m of sessionCatalogModels(host)) {
+    if (disabled.has(m.key) || disabled.has(m.value) || seen.has(m.value)) continue
+    seen.add(m.value)
+    out.push({ value: m.value, label: m.label, runner: host })
+  }
   for (const key of extraModelsList()) {
     const p = parseModelKey(key)
-    if (!p.value || seen.has(p.value)) continue
+    if (!p.value || disabled.has(p.key) || seen.has(p.value)) continue
     seen.add(p.value)
-    out.push({ value: p.value, label: `${p.label} · ${runnerShort(p.runner)}`, runner: p.runner })
+    const label = p.runner === host ? p.label : `${p.label} · ${runnerShort(p.runner)}`
+    out.push({ value: p.value, label, runner: p.runner })
   }
   if (currentValue && !seen.has(currentValue)) {
     const known = catalogModels().find(m => m.value === currentValue)
-    out.push({ value: currentValue, label: known ? `${known.label} · ${runnerShort(known.runner)}` : currentValue, runner: known ? known.runner : '' })
+    const r = known ? known.runner : ''
+    const lbl = known ? (r === host ? known.label : `${known.label} · ${runnerShort(r)}`) : currentValue
+    out.push({ value: currentValue, label: lbl, runner: r })
   }
   return out
 }
@@ -4103,17 +4153,21 @@ function selectedModelRunner(sel) {
 function inferredRunner(agentOrModel, explicitRunner) {
   if (explicitRunner) return explicitRunner
   const m = typeof agentOrModel === 'string' ? agentOrModel : (agentOrModel && agentOrModel.model) || ''
+  if (!m || m === 'inherit') return activeSessionRunner()
   const known = catalogModels().find(x => x.value === m)
-  return (known && known.runner) || 'claude'
+  return (known && known.runner) || activeSessionRunner()
 }
 async function confirmRuntimeSwitch(prevRunner, nextRunner, agentName) {
   const from = prevRunner || 'claude'
   const to = nextRunner || 'claude'
   if (from === to) return true
   const who = agentName ? `"${agentName}"` : 'this agent'
+  const backHome = to === activeSessionRunner()
   return ask({
     title: `Switch ${who} to ${runnerShort(to)}?`,
-    text: `Switching from ${runnerShort(from)} to ${runnerShort(to)} runs ${who} through the ${runnerShort(to)} CLI instead of the current session's native subagent. Preloaded skills switch to ${runnerShort(to)}'s own skills, and most in-chat context and resume history will not carry over (only the prompt, handoff note, and project MEMORY.md are sent).`,
+    text: backHome
+      ? `Switching from ${runnerShort(from)} back to ${runnerShort(to)} runs ${who} as a native subagent in this ${runnerShort(to)} session.`
+      : `Switching from ${runnerShort(from)} to ${runnerShort(to)} runs ${who} through the ${runnerShort(to)} CLI instead of the current session's native subagent. Preloaded skills switch to ${runnerShort(to)}'s own skills, and most in-chat context and resume history will not carry over (only the prompt, handoff note, and project MEMORY.md are sent).`,
     ok: `Switch to ${runnerShort(to)}`,
   })
 }
@@ -4423,30 +4477,54 @@ function renderSettingsBody(keepScroll) {
   }
 
   if (settingsTab === 'models') {
+    const host = activeSessionRunner()
     const selected = new Set(extraModelsList())
+    const disabled = new Set(disabledModelsList())
     const q = (skillFilter || settingsQuery || '').trim().toLowerCase()
-    const saveModels = nextArr => {
-      flow.extraModels = nextArr
-      send({ op: 'extra-models', models: nextArr })
+    const refreshModelViews = () => {
       renderNodes()
       renderSide()
       renderSubs()
       renderSettingsNav()
       renderSettingsBody(true)
     }
+    const saveModels = nextArr => {
+      flow.extraModels = nextArr
+      send({ op: 'extra-models', models: nextArr })
+      refreshModelViews()
+    }
+    const saveDisabled = nextArr => {
+      flow.disabledModels = nextArr
+      send({ op: 'disabled-models', models: nextArr })
+      refreshModelViews()
+    }
     const toggleModel = (key, on) => {
       const next = new Set(extraModelsList())
       if (on) next.add(key); else next.delete(key)
       saveModels([...next])
     }
-    // Build full list: real discovered models from installed local CLIs + any user-added custom keys.
+    const toggleSessionModel = (key, on) => {
+      const next = new Set(disabledModelsList())
+      if (on) next.delete(key); else next.add(key)
+      saveDisabled([...next])
+    }
+    // Build session models (this session's own agent) and cross-agent models (other agents).
     const cat = catalogModels()
+    const ownModels = sessionCatalogModels(host)
+    const ownKeys = new Set(ownModels.map(m => m.key))
     const knownKeys = new Set(cat.map(m => modelKeyOf(m.runner, m.value)))
-    const customItems = extraModelsList().filter(k => !knownKeys.has(k)).map(parseModelKey)
-    const allItems = [...cat.map(m => ({ ...m, key: modelKeyOf(m.runner, m.value) })), ...customItems]
-    const shown = allItems.filter(m => !q || m.label.toLowerCase().includes(q) || m.value.toLowerCase().includes(q) || runnerShort(m.runner).toLowerCase().includes(q))
+    const customOwn = extraModelsList().filter(k => !ownKeys.has(k) && parseModelKey(k).runner === host).map(parseModelKey)
+    const allOwn = [...ownModels, ...customOwn]
+    const shownOwn = allOwn.filter(m => !q || m.label.toLowerCase().includes(q) || m.value.toLowerCase().includes(q) || runnerShort(m.runner).toLowerCase().includes(q))
+    const ownEnabledCount = allOwn.filter(m => !disabled.has(m.key) && !disabled.has(m.value)).length
+
+    const crossCat = cat.filter(m => m.runner !== host).map(m => ({ ...m, key: modelKeyOf(m.runner, m.value) }))
+    const customCross = extraModelsList().filter(k => !knownKeys.has(k) && parseModelKey(k).runner !== host).map(parseModelKey)
+    const allCross = [...crossCat, ...customCross]
+    const shownCross = allCross.filter(m => !q || m.label.toLowerCase().includes(q) || m.value.toLowerCase().includes(q) || runnerShort(m.runner).toLowerCase().includes(q))
+    const crossSelectedCount = [...selected].filter(k => parseModelKey(k).runner !== host).length
     const byRunner = new Map()
-    for (const m of shown) {
+    for (const m of shownCross) {
       if (!byRunner.has(m.runner)) byRunner.set(m.runner, [])
       byRunner.get(m.runner).push(m)
     }
@@ -4455,17 +4533,26 @@ function renderSettingsBody(keepScroll) {
     wrap.innerHTML = `
       <div class="set-hdr">
         <h2 class="set-title">Models</h2>
-        <p class="set-sub">By default, model selectors only show models from this session. Select detected models from other local agents one by one below to include them in every model selector.</p>
+        <p class="set-sub">Every ${runnerShort(host)} session shows all ${runnerShort(host)} models by default (you can turn individual ones off for this session below) plus any cross-agent models you enable.</p>
       </div>
       <div class="set-group">
         <div class="set-ghead">
-          <h3 class="set-gtitle" style="font-variant-numeric:tabular-nums">Cross-agent models (${selected.size} selected)</h3>
-          <div style="display:flex;gap:6px"><button type="button" id="mRefresh">Refresh models</button><button type="button" id="mClearAll"${selected.size ? '' : ' disabled'}>Clear all</button></div>
+          <h3 class="set-gtitle" style="font-variant-numeric:tabular-nums">${runnerShort(host)} session models (${ownEnabledCount} of ${allOwn.length} on)</h3>
+          <div style="display:flex;gap:6px"><button type="button" id="mEnableAllOwn"${ownEnabledCount < allOwn.length ? '' : ' disabled'}>Enable all</button></div>
         </div>
         <div class="set-card">
           <div class="sk-bar">
             <input type="search" class="sk-filter" id="mFilter" placeholder="Filter models or runtimes…" spellcheck="false">
           </div>
+          <div id="mOwnGroup"></div>
+        </div>
+      </div>
+      <div class="set-group">
+        <div class="set-ghead">
+          <h3 class="set-gtitle" style="font-variant-numeric:tabular-nums">Cross-agent models (${crossSelectedCount} selected)</h3>
+          <div style="display:flex;gap:6px"><button type="button" id="mRefresh">Refresh models</button><button type="button" id="mClearAll"${crossSelectedCount ? '' : ' disabled'}>Clear all</button></div>
+        </div>
+        <div class="set-card">
           <div id="mGroups"></div>
         </div>
       </div>
@@ -4484,12 +4571,36 @@ function renderSettingsBody(keepScroll) {
     const mf = el('mFilter')
     mf.value = skillFilter
     mf.addEventListener('input', () => { skillFilter = mf.value; renderSettingsBody(true) })
+    el('mEnableAllOwn').addEventListener('click', () => {
+      const next = disabledModelsList().filter(k => !allOwn.some(m => m.key === k || m.value === k))
+      saveDisabled(next)
+    })
     el('mRefresh').addEventListener('click', () => { send({ op: 'refresh-models' }); fetchCatalogModels(true); toast('Scanning installed local agent models…') })
-    el('mClearAll').addEventListener('click', () => saveModels([]))
+    el('mClearAll').addEventListener('click', () => {
+      const keepOwn = extraModelsList().filter(k => parseModelKey(k).runner === host)
+      saveModels(keepOwn)
+    })
+
+    const ownEl = el('mOwnGroup')
+    if (!shownOwn.length) {
+      ownEl.innerHTML = `<div class="sk-empty">${allOwn.length ? 'No session models match your filter.' : `No ${runnerShort(host)} models detected yet. Click Refresh models below to scan, or add a custom model.`}</div>`
+    } else {
+      for (const m of shownOwn) {
+        const row = document.createElement('label')
+        row.className = 'sk-row'
+        row.innerHTML = `<div class="sk-main"><div class="sk-name"></div><div class="sk-meta"><span class="sk-tag"></span></div></div><input type="checkbox" class="switch">`
+        row.querySelector('.sk-name').textContent = m.label
+        row.querySelector('.sk-tag').textContent = m.value
+        const cb = row.querySelector('input')
+        cb.checked = !disabled.has(m.key) && !disabled.has(m.value)
+        cb.addEventListener('change', () => toggleSessionModel(m.key, cb.checked))
+        ownEl.appendChild(row)
+      }
+    }
 
     const groupsEl = el('mGroups')
-    if (!shown.length) {
-      groupsEl.innerHTML = `<div class="sk-empty">${allItems.length ? 'No models match your filter.' : 'No cross-agent models detected yet. Click Refresh models to scan installed local agents, or add a custom model below.'}</div>`
+    if (!shownCross.length) {
+      groupsEl.innerHTML = `<div class="sk-empty">${allCross.length ? 'No cross-agent models match your filter.' : 'No cross-agent models detected yet. Click Refresh models to scan installed local agents, or add a custom model below.'}</div>`
     } else {
       for (const [r, items] of byRunner.entries()) {
         const gh = document.createElement('div')
@@ -4504,7 +4615,7 @@ function renderSettingsBody(keepScroll) {
           row.querySelector('.sk-name').textContent = m.label
           row.querySelector('.sk-tag').textContent = m.value
           const cb = row.querySelector('input')
-          cb.checked = selected.has(m.key)
+          cb.checked = selected.has(m.key) && !disabled.has(m.key)
           cb.addEventListener('change', () => toggleModel(m.key, cb.checked))
           groupsEl.appendChild(row)
         }
@@ -4513,7 +4624,7 @@ function renderSettingsBody(keepScroll) {
 
     const rSel = el('mCustomRunner')
     for (const r of runnerList()) { const o = document.createElement('option'); o.value = r.value; o.textContent = r.label; rSel.appendChild(o) }
-    rSel.value = 'antigravity'
+    rSel.value = host === 'antigravity' ? 'claude' : 'antigravity'
     const addCustom = () => {
       const id = el('mCustomId').value.trim()
       if (!id) return
@@ -5552,9 +5663,9 @@ nodesEl.addEventListener('change', async e => {
     const cur = n && parts(n)[pi]
     if (pf === 'model' && cur) {
       const prevRunner = cur.runner || 'claude'
-      const r = selectedModelRunner(e.target) || inferredRunner(e.target.value, '')
+      const r = e.target.value === 'inherit' ? prevRunner : (selectedModelRunner(e.target) || inferredRunner(e.target.value, ''))
       if (!(await confirmRuntimeSwitch(prevRunner, r, cur.name))) { e.target.value = cur.model; return }
-      patch(id, { participants: parts(n).map((p, j) => j === pi ? { ...p, model: e.target.value, ...(r === 'claude' ? { runner: undefined } : { runner: r }) } : { ...p }) })
+      patch(id, { participants: parts(n).map((p, j) => j === pi ? { ...p, model: e.target.value, ...(e.target.value === 'inherit' ? {} : (r === 'claude' ? { runner: undefined } : { runner: r })) } : { ...p }) })
     } else {
       editPart(id, pi, pf, e.target.value, false)
     }
@@ -5576,9 +5687,9 @@ nodesEl.addEventListener('change', async e => {
   }
   else if (f === 'model' && curNode) {
     const prevRunner = curNode.runner || 'claude'
-    const r = selectedModelRunner(e.target) || inferredRunner(e.target.value, '')
+    const r = e.target.value === 'inherit' ? prevRunner : (selectedModelRunner(e.target) || inferredRunner(e.target.value, ''))
     if (!(await confirmRuntimeSwitch(prevRunner, r, curNode.title))) { e.target.value = curNode.model; return }
-    patch(id, { model: e.target.value, ...(r ? { runner: r === 'claude' ? null : r } : {}) })
+    patch(id, { model: e.target.value, ...(e.target.value === 'inherit' ? {} : (r ? { runner: r === 'claude' ? null : r } : {})) })
   }
   else patch(id, { [f]: e.target.value })
 })

@@ -13,7 +13,7 @@ import { spawn, spawnSync } from 'node:child_process'
 // note about the module type is noise for whoever runs this.
 process.removeAllListeners('warning')
 const { normalizeFlow, ordered, preloadSkillsOn, runnerOf, stepNumbers, teamOf } = await import('../hooks/flow.ts')
-const { detectLocalAgents, runLocalAgent } = await import('./run-local.mjs')
+const { detectLocalAgents, discoverLocalModels, runLocalAgent } = await import('./run-local.mjs')
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = dirname(HERE)
@@ -292,10 +292,38 @@ function skillSummary(a) {
   return ''
 }
 
-function showText(flow) {
+function sessionHost(state) {
+  const sess = (state?.sessions || []).find(s => s.id === chat) || state?.savedChats?.[chat]
+  if (!sess) return 'claude'
+  if (sess.hookControlled) return 'antigravity'
+  const c = String(sess.client || '').toLowerCase()
+  if (c === 'antigravity' || c === 'agy') return 'antigravity'
+  if (c === 'codex') return 'codex'
+  if (c === 'opencode') return 'opencode'
+  if (c === 'dsh' || c === 'deepseek') return 'dsh'
+  if (c === 'cursor') return 'cursor'
+  if (c === 'zcode') return 'zcode'
+  const m = String(sess.model || '').toLowerCase()
+  if (/antigravity|\bagy\b/.test(m)) return 'antigravity'
+  if (/codex/.test(m)) return 'codex'
+  if (/opencode/.test(m)) return 'opencode'
+  if (/\bdsh\b|deepseek/.test(m)) return 'dsh'
+  if (/cursor/.test(m)) return 'cursor'
+  if (/zcode/.test(m)) return 'zcode'
+  return 'claude'
+}
+
+function showText(flow, state) {
   const no = stepNumbers(flow)
-  const extra = Array.isArray(flow.extraModels) && flow.extraModels.length ? ` | cross-agent: ${flow.extraModels.join(', ')}` : ''
-  const lines = [`Chat: ${chat}`, `Mode: ${flow.auto ? 'auto' : 'workflow'}`, `Models: opus, sonnet, haiku, fable, inherit${extra}`]
+  const host = sessionHost(state)
+  const disabled = new Set(Array.isArray(flow.disabledModels) ? flow.disabledModels : [])
+  const discovered = (() => { try { return discoverLocalModels() } catch { return [] } })()
+  const own = discovered.filter(m => m.runner === host).map(m => m.value)
+  const ownList = (own.length ? own : (host === 'claude' ? ['opus', 'sonnet', 'haiku', 'fable'] : []))
+    .filter(v => !disabled.has(v) && !disabled.has(`${host}:${v}`))
+  const extras = (Array.isArray(flow.extraModels) ? flow.extraModels : []).filter(k => !disabled.has(k) && !k.startsWith(`${host}:`))
+  const extra = extras.length ? ` | cross-agent: ${extras.join(', ')}` : ''
+  const lines = [`Chat: ${chat}`, `Mode: ${flow.auto ? 'auto' : 'workflow'}`, `Models (${host}): ${[...ownList, 'inherit'].join(', ')}${extra}`]
   const steps = ordered(flow)
   lines.push(steps.length ? 'Steps, in order:' : 'No steps yet.')
   for (const n of steps) {
@@ -382,7 +410,7 @@ const HELP = `agent-flow CLI. Usage: node af.mjs [--chat <chat id>] <command>
   block list | block merge <step1> <step2> [...] [--title <name>] | block rename <block> <name> | block ungroup <block>
   block join <block> <step1> [...] | block leave <block> <step1> [...] | block save <block>
   library list | library insert <saved-block> | library rename <saved-block> <name> | library rm <saved-block>
-  settings [--memory-team on|off] [--memory-subagents on|off] [--tailor-handoff on|off] [--checkpoint on|off] [--every-prompt on|off] [--extra-models r:m,...|none]
+  settings [--memory-team on|off] [--memory-subagents on|off] [--tailor-handoff on|off] [--checkpoint on|off] [--every-prompt on|off] [--extra-models r:m,...|none] [--disabled-models r:m,...|none]
                                       update workflow & global Agent Flow settings
   step [<step>] <running|done|failed|skipped> [--note <text>]
                                       report live step (or whole-run) progress to the Agent Flow canvas
@@ -447,7 +475,7 @@ async function main() {
 
   switch (cmd) {
     case 'show':
-      return console.log(opt.json ? JSON.stringify(flow, null, 2) : showText(flow))
+      return console.log(opt.json ? JSON.stringify(flow, null, 2) : showText(flow, initialStore))
 
     case 'step': {
       let stepId = ''
@@ -469,9 +497,9 @@ async function main() {
       const after = opt.after ? stepOf(flow, opt.after) : undefined
       const set = fieldsFrom(flow, opt)
       if (kind === 'subagent' && set.runner === undefined) {
-        const sess = (state?.sessions || []).find(s => s.id === chat) || state?.savedChats?.[chat]
-        if (sess?.hookControlled || sess?.client === 'antigravity') {
-          set.runner = 'antigravity'
+        const host = sessionHost(initialStore)
+        if (host !== 'claude') {
+          set.runner = host
           if (set.model && ['opus', 'sonnet', 'haiku', 'fable'].includes(set.model)) set.model = 'inherit'
         }
       }
@@ -735,7 +763,13 @@ async function main() {
         await sendOp({ op: 'extra-models', models })
         changed.push('extra-models')
       }
-      if (!changed.length) fail('settings --memory-team|--memory-subagents|--tailor-handoff|--checkpoint|--every-prompt on|off [--extra-models runner:model,...|none]')
+      if (opt['disabled-models'] !== undefined) {
+        const raw = String(opt['disabled-models']).trim()
+        const models = !raw || raw === 'none' || raw === 'clear' ? [] : raw.split(',').map(s => s.trim()).filter(Boolean)
+        await sendOp({ op: 'disabled-models', models })
+        changed.push('disabled-models')
+      }
+      if (!changed.length) fail('settings --memory-team|--memory-subagents|--tailor-handoff|--checkpoint|--every-prompt on|off [--extra-models runner:model,...|none] [--disabled-models runner:model,...|none]')
       return console.log(`Updated settings: ${changed.join(', ')}.`)
     }
 

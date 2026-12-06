@@ -402,10 +402,15 @@ export type AutoTools = { cli: string; guide: string; runnerCli?: string; host?:
 /** What auto mode adds to a run: the steps are a start, and the agent may change them. */
 function autoText(flow: Flow, tools: AutoTools): string {
   const empty = !flow.nodes.some(n => n.enabled && n.kind !== 'advisor' && n.kind !== 'report')
-  const extras = flow.extraModels ?? []
+  const host = tools.host ?? 'claude'
+  const disabled = new Set(flow.disabledModels ?? [])
+  const extras = (flow.extraModels ?? []).filter(k => !disabled.has(k) && !k.startsWith(`${host}:`))
+  const ownList = host === 'claude'
+    ? ['opus', 'sonnet', 'haiku', 'fable'].filter(m => !disabled.has(m) && !disabled.has(`claude:${m}`)).concat('inherit').join(', ')
+    : `all enabled ${host} session models + inherit`
   const modelRoster = extras.length > 0
-    ? `session models (opus, sonnet, haiku, fable, inherit) AND all enabled cross-agent models in the model selector (${extras.join(', ')} — pair each with --runner <runtime>)`
-    : `all models in the model selector: opus, sonnet, haiku, fable, inherit (plus any cross-agent models enabled in Settings → Models, paired with --runner <runtime>)`
+    ? `session models (${ownList}) AND enabled cross-agent models (${extras.join(', ')} — pair each with --runner <runtime>)`
+    : `all models in this session's model selector (${ownList}; plus any cross-agent models enabled in Settings → Models, paired with --runner <runtime>)`
   return `Auto mode is ON. ${empty ? 'The chart is empty: you MUST design and build the workflow on the chart BEFORE starting work.' : 'The steps below are only a starting draft — you MUST actively reshape the chart to fit this task BEFORE executing, and keep updating the chart live whenever the plan changes.'} Do NOT ignore the canvas, do NOT run a mismatched default workflow, and do NOT leave generic placeholder prompts on agents.
 
 Required workflow-shaping actions (read ${tools.guide} before your first CLI call; run as \`${tools.cli} <command>\`):
