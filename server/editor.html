@@ -2403,7 +2403,7 @@ function renderTop() {
     el('run').classList.toggle('busy', !!run.isActive)
   renderSess()
   const ev = el('every')
-  const isEvery = onSendOn()
+  const isEvery = flow.everyPrompt === true
   ev.classList.toggle('on', isEvery)
   chipText(ev, isEvery ? 'Every prompt' : 'On send')
   el('back').disabled = !(S && S.history && S.history.back)
@@ -3843,7 +3843,7 @@ function renderChats() {
   const curSess = ((S && S.sessions) || []).find(x => x.id === v)
   const extHost = isExternalSession(v)
   el('task').placeholder = curSess && isAgyChat(v)
-    ? (flow && onSendOn()
+    ? (flow && flow.everyPrompt === true
         ? 'Type in Antigravity (Every prompt is active) — or queue a mid-turn follow-up here'
         : 'Switch to "Every prompt" to run from Antigravity — or press Enter here')
     : extHost
@@ -5053,7 +5053,7 @@ el('every').addEventListener('click', e => {
   e.stopPropagation()
   openMenuAbove([
     [(flow.everyPrompt !== true ? '✓ ' : '') + 'On send (Enter here)', () => send({ op: 'every', on: false })],
-    [(onSendOn() ? '✓ ' : '') + 'Every prompt you type', () => send({ op: 'every', on: true })],
+    [(flow.everyPrompt === true ? '✓ ' : '') + 'Every prompt you type', () => send({ op: 'every', on: true })],
   ], el('every'))
 })
 // ------------------------------------------------------- files for the run

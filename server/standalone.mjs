@@ -73,18 +73,7 @@ function readStore() {
 
 function writeStore(store) {
   mkdirSync(dirname(STORE_FILE), { recursive: true })
-  // "On send" is default-on and must survive every write. View switches,
-  // progress reports and flow edits each persisted a stale snapshot and flipped
-  // it off within seconds; and even the `every` op wrote back a whole stale flow.
-  // So the store is normalised here, once, for all writers.
-  // (AGY_ALLOW_OFF=1 restores the ability to keep it off.)
-  if (process.env.AGY_ALLOW_OFF !== '1') {
-    for (const key of Object.keys(store)) {
-      if (!key.startsWith('flow:')) continue
-      const flow = store[key]
-      if (flow && typeof flow === 'object') flow.everyPrompt = true
-    }
-  }
+
   // Debug (AGY_DEBUG_STORE=1): which write turns "On send" off, and for which chat.
   if (process.env.AGY_DEBUG_STORE === '1') {
     try {
@@ -252,30 +241,60 @@ function buildStandaloneRunPrompt(flow, chatId, task, from = '') {
  * which case callers fall back to the queue/direct path.
  */
 const AGY_BRIDGE = process.env.AGY_BRIDGE_URL || 'http://127.0.0.1:9334'
+function ownerClientOf(chatId) {
+  if (!chatId) return ''
+  store = readStore()
+  const saved = store.savedChats?.[chatId] || store.agySessions?.[chatId] || null
+  const live = liveSessions.get(chatId) || null
+  const direct = saved?.client || live?.client || ''
+  if (direct) return direct
+  const enriched = enrichSavedChat(chatId, saved || live || { id: chatId }, 0)
+  return enriched.client || ''
+}
+function isAntigravityOwner(chatId) {
+  return ownerClientOf(chatId) === 'antigravity'
+}
+function ownerRunnerOf(chatId) {
+  const client = ownerClientOf(chatId).toLowerCase()
+  if (client === 'antigravity') return 'antigravity'
+  if (client === 'codex') return 'codex'
+  if (client === 'dsh' || client === 'deepseek') return 'dsh'
+  if (client === 'opencode') return 'opencode'
+  if (client === 'cursor') return 'cursor'
+  if (client === 'zcode') return 'zcode'
+  if (client.includes('claude') || client === 'cli') return 'claude'
+  return 'claude'
+}
 async function deliverViaBridge(chatId, text, { workflow = false } = {}) {
-  if (!chatId || !text) return false
-  if (process.env.AGY_DISABLE_BRIDGE === '1') return false
+  if (!chatId || !text) return { ok: false, status: 400 }
+  if (!isAntigravityOwner(chatId)) return { ok: false, status: 409, error: 'not an antigravity chat' }
+  if (process.env.AGY_DISABLE_BRIDGE === '1') return { ok: false, status: 503 }
   try {
     const health = await fetch(`${AGY_BRIDGE}/health`, { signal: AbortSignal.timeout(800) })
-    if (!health.ok) return false
+    if (!health.ok) return { ok: false, status: 503 }
     const res = await fetch(`${AGY_BRIDGE}/session/${encodeURIComponent(chatId)}/prompt`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ prompt: text, workflow }),
       signal: AbortSignal.timeout(15000),
     })
-    if (!res.ok) return false
+    if (res.status === 409) return { ok: false, status: 409, error: 'foreign session id' }
+    if (!res.ok) return { ok: false, status: res.status }
     const body = await res.json().catch(() => ({}))
-    return body?.ok !== false
+    return { ok: body?.ok !== false, status: 200 }
   } catch {
-    return false
+    return { ok: false, status: 503 }
   }
 }
 
 function runDirectFallback(chatId, item) {
-  const ready = detectLocalAgents().find(a => a.headless && ['antigravity', 'claude', 'codex'].includes(a.id)) || detectLocalAgents().find(a => a.headless)
+  const agents = detectLocalAgents()
+  const preferred = ownerRunnerOf(chatId)
+  const ready = agents.find(a => a.id === preferred && a.headless)
+    || agents.find(a => a.headless && ['claude', 'codex'].includes(a.id))
+    || agents.find(a => a.headless)
   if (!ready) {
-    runs.set(chatId, markRun(runs.get(chatId) ?? emptyRun(), 'failed', 'No headless local coding agent CLI found on PATH.'))
+    runs.set(chatId, markRun(runs.get(chatId) ?? emptyRun(), 'failed', `No headless ${preferred || 'local'} coding agent CLI found on PATH.`))
     broadcast()
     return
   }
@@ -287,7 +306,7 @@ function runDirectFallback(chatId, item) {
     prompt: item.text,
     model: item.model || '',
     effort: item.effort || '',
-    conversationId: ready.id === 'antigravity' ? chatId : '',
+    conversationId: ready.id === 'antigravity' || ready.id === 'claude' ? chatId : '',
     cwd: existsSync(targetCwd) ? targetCwd : process.cwd(),
   }).then(res => {
     const reply = (res.stdout || res.stderr || '').trim()
@@ -749,12 +768,14 @@ async function handleOp(raw, rev) {
       const item = { task: typed, text, model: t.model, effort: t.effort, from, plain: false }
       appendExtMsg(t.id, 'user', typed)
       runs.set(t.id, { ...emptyRun(), task: typed, isActive: true, from, note: 'Queued: delivering to agent…' })
-      // Immediate delivery through agy-inject (a real turn in the Antigravity
-      // conversation) instead of waiting for the next drain.
-      if (await deliverViaBridge(t.id, text)) {
-        runs.set(t.id, { ...(runs.get(t.id) ?? emptyRun()), task: typed, isActive: true, from, note: 'Delivered through agy-inject' })
-        broadcast()
-        continue
+      // Route strictly by owner: only Antigravity chats touch agy-inject.
+      if (isAntigravityOwner(t.id)) {
+        const res = await deliverViaBridge(t.id, text, { workflow: true })
+        if (res.ok) {
+          runs.set(t.id, { ...(runs.get(t.id) ?? emptyRun()), task: typed, isActive: true, from, note: 'Delivered through agy-inject' })
+          broadcast()
+          continue
+        }
       }
       if (liveSessions.has(t.id)) {
         const q = inbox.get(t.id) ?? []
@@ -773,19 +794,18 @@ async function handleOp(raw, rev) {
     if (!typed) return
     const item = { task: typed, text: typed, model: '', effort: '', from: '', plain: true }
     appendExtMsg(chat, 'user', typed)
-    runs.set(chat, { ...(runs.get(chat) ?? emptyRun()), task: typed, isActive: true, note: 'Queued: delivering to agent…' })
-    if (await deliverViaBridge(chat, typed)) {
-      runs.set(chat, { ...(runs.get(chat) ?? emptyRun()), task: typed, isActive: true, note: 'Delivered through agy-inject' })
-      broadcast()
-      return
+    runs.set(chat, { ...(runs.get(chat) ?? emptyRun()), task: typed, isActive: true, note: 'Delivering message…' })
+    // Route strictly by owner: Antigravity -> agy-inject (workflow: false);
+    // Claude/other sessions -> immediate delivery (never /api/agy, never queued).
+    if (isAntigravityOwner(chat)) {
+      const res = await deliverViaBridge(chat, typed, { workflow: false })
+      if (res.ok) {
+        runs.set(chat, { ...(runs.get(chat) ?? emptyRun()), task: typed, isActive: true, note: 'Delivered through agy-inject' })
+        broadcast()
+        return
+      }
     }
-    if (liveSessions.has(chat)) {
-      const q = inbox.get(chat) ?? []
-      q.push(item)
-      inbox.set(chat, q)
-    } else {
-      runDirectFallback(chat, item)
-    }
+    runDirectFallback(chat, item)
     broadcast()
     return
   }
@@ -958,9 +978,19 @@ const server = createServer((req, res) => {
         text = typeof parsed.text === 'string' ? parsed.text : ''
         workflow = parsed.workflow === true
       } catch { }
-      const ok = Boolean(chat.trim() && text.trim()) && await deliverViaBridge(chat, text, { workflow })
-      res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ ok }))
+      if (!chat.trim() || !text.trim()) {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: false, error: 'missing chat or text' }))
+        return
+      }
+      if (!isAntigravityOwner(chat.trim())) {
+        res.writeHead(409, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: false, error: 'not an antigravity chat' }))
+        return
+      }
+      const result = await deliverViaBridge(chat.trim(), text, { workflow })
+      res.writeHead(result.status === 409 ? 409 : 200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: result.ok, ...(result.error ? { error: result.error } : {}) }))
     })
     return
   }

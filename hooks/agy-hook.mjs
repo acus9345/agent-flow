@@ -385,7 +385,19 @@ async function main() {
       }
     }
 
-    const flow = flowOf(store, conversationId)
+    let flow = flowOf(store, conversationId)
+    if (cfg?.port && cfg?.token) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${cfg.port}/api/state?t=${encodeURIComponent(cfg.token)}`, { signal: AbortSignal.timeout(600) })
+        if (res.ok) {
+          const j = await res.json().catch(() => null)
+          const st = j?.state || j
+          if (st?.viewing === conversationId && st?.flow && typeof st.flow === 'object') {
+            flow = normalizeFlow(st.flow)
+          }
+        }
+      } catch {}
+    }
     const isFreshTurn = chatState.turnOpen !== true || (userText !== '' && userText !== chatState.lastInput)
 
     if (isSlashCmd && isFreshTurn) {
