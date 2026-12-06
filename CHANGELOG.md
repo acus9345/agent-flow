@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-06
+
+- Fix multi-agent runtime bugs: `curRun.statuses` reset crash in `hooks/register.tsx` & `server/standalone.mjs`, `VERDICT: FAIL` auto-settling on subagent `turn.complete`, squad-agent removal `node.members` index remapping in `hooks/flow.ts`, process-tree cleanup on timeout in `cli/run-local.mjs`, target chat `cwd` in standalone fallback, and `effort`/`timeoutMs` forwarding in MCP `flow_run_agent`.
+- Unify workflow prompt generation across Claude Code, Antigravity (`hooks/agy-hook.mjs`), and standalone (`server/standalone.mjs`) via shared `hooks/prompts.ts` with host-aware native subagent routing, clean fan-in (`ALL of:`) wording, deduplicated `if`/`when` prefixes, graph-based rule predicates, `[SendMessage: "sq-..."]` peer handles, structured `CHANGED / VERIFIED / OPEN_RISKS / VERDICT` footers, and removal of stale `agy-inject` prompt leakage.
+- Upgrade `cli/GUIDE.md` and Auto-mode prompts with Task-to-Topology blueprints, a 6-point solo-agent anti-pattern playbook, copy-paste subagent handoff contract, wire decision guide, and preference for creating new task-specific squads instead of mutating saved squads.
+- Default new subagents added via `cli/af.mjs` in Antigravity chats to `--runner antigravity`, align stacked dropdown widths (`Runtime`, `Model`, `Effort`) in the Squad/Agent editor and settings popovers, restore hover-only sidebar trash icons, and add `tests/verify-collab.mjs`.
+
 ## [0.1.4] - 2026-12-05
 
 - Keep **Workflow** as the default mode and **On send** as the default trigger across new chats and reloads.
