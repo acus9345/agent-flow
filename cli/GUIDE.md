@@ -59,12 +59,24 @@ Use these rules to design a team and workflow that prevents the classic mistakes
 
 ### 1. Pick the right topology for the task (avoid org-chart bloat)
 
+More agents is not better by default. In a controlled study of 260 single- vs multi-agent setups ("Towards a Science of Scaling Agent Systems", Kim et al., arXiv 2512.08296), teams averaged about the same as one agent, with huge swings either way. Whether a team helps depends on the task's shape:
+
+- **Start from one agent.** Add agents only when you can name the independent parts they will work on at the same time. A team must earn its cost: it spends roughly 3–5× the tokens of one agent.
+- **Sequential work stays with one agent.** When each step needs the result of the one before (step-by-step planning, a chain of dependent edits, most single-bug fixes), every multi-agent setup in the study did worse, by 39–70% on planning; on SWE-bench all of them came out slightly worse. Make it one `main` or `subagent` step, then verify.
+- **Parallel, separable work is where teams win.** Several independent sources, files or questions whose results are merged at the end (multi-source research, analysis across documents, disjoint modules) gained up to about 80%.
+- **If one agent already does the job well, don't add more.** Past roughly a 45% single-agent success rate, extra agents brought diminishing or negative returns. For routine tasks on a strong model, keep it to one agent plus a check.
+- **Tool-heavy steps pay the biggest coordination tax.** When a step needs many tools (browser, shell, many MCP tools), give it to one agent rather than splitting the same tool work across several.
+- **Put a checker in charge of parallel workers.** Errors multiplied about 17× with parallel agents nobody checked, but only about 4× with an orchestrator that checks their work (peer debate sat between, about 8×). Parallel workers always feed a lead, a `shell` step or a `--read-only` reviewer that verifies before anything moves on. Never just merge their outputs.
+- **Keep teams small.** Three to four agents per step is the useful range; beyond that, coordination grows faster than the work done and each agent's share of reasoning thins out. Avoid heavy mixes of orchestrator plus peer-to-peer talk: they cost the most for no reliable gain.
+
 | Task shape | Recommended topology |
 | --- | --- |
-| **Small / tightly coupled edit** (1–2 files) | `main` → `shell` verify (no subagent overhead) |
-| **Standard feature / multi-file change** | `main` (plan) → parallel disjoint `subagent` workers (grouped in a `block`) → `shell` (build/typecheck/tests) → independent `--read-only` `Reviewer` (`--payload diff`) → `loop` back on `if FAIL` (`--max 2 --on-limit ask`) |
-| **Hard bug / unclear root cause** | parallel `--read-only` `Investigator`s (or `discussion` Advocate vs Critic, 2 rounds) → `main`/worker fix + regression test → `shell` verify → independent `Reviewer` |
-| **High-risk refactor / migration** | `settings --checkpoint on` + `discussion` → phased `block`s → `shell` verify → `Security + QA` `squad` → `--ask-first` release/deploy |
+| **Small, sequential or tightly coupled edit** (1–2 files, one bug, one dependent chain) | `main` → `shell` verify (no subagent overhead) |
+| **Standard feature, mostly sequential** | `main` (plan + build) → `shell` (build/typecheck/tests) → independent `--read-only` `Reviewer` (`--payload diff`) → `loop` back on `if FAIL` (`--max 2 --on-limit ask`) |
+| **Feature that splits into disjoint parts** (separate modules, no shared files) | `main` (plan, assign file ownership) → 2–4 parallel `subagent` workers (grouped in a `block`) → `shell` verify → independent `--read-only` `Reviewer` → `loop` back on `if FAIL` |
+| **Research / analysis over many independent sources** | 2–4 parallel `--read-only` gatherers, each on its own sources → the main agent (or a lead) checks and merges them |
+| **Hard bug / unclear root cause** | 2–3 parallel `--read-only` `Investigator`s on different hypotheses (or a 2-round `discussion`) → one agent fixes it + regression test → `shell` verify → independent `Reviewer` |
+| **High-risk refactor / migration** | `settings --checkpoint on` → phased `block`s run one after another, each verified by `shell` → independent review → `--ask-first` release/deploy |
 
 ### 2. Prevent the 6 classic solo-agent mistakes
 

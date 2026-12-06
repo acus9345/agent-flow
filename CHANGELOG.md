@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.1.13] - 2026-12-07
+
+- Auto mode and `cli/GUIDE.md` size teams by the findings of "Towards a Science of Scaling Agent Systems" (Kim et al., arXiv 2512.08296): start from one agent; keep sequential work, tool-heavy steps and tasks one strong agent already handles with a single agent; use 2–4 parallel agents only for independent parts (separate sources, files or questions); and always have a lead, a `shell` step or a read-only reviewer check parallel results. The guide's topology table now separates sequential features from features that split into disjoint parts, and adds research across many sources (`cli/GUIDE.md`, `hooks/prompts.ts`).
+
 ## [0.1.12] - 2026-12-06
 
 - Only Claude Code chats are resumed with `claude --resume`: the check matched any client name containing `cli` (such as `gemini-cli`), so a run or message for another agent's chat could start Claude on that chat's id. It now matches Claude's own client names only (`hooks/register.tsx`, `app/src/server.rs`, `server/standalone.mjs`). In the standalone server, a chat of an agent with no local runner now fails with a clear note instead of falling back to Claude, and a chat is only ever run by its own agent's CLI, never by another agent's in an unrelated conversation (`server/standalone.mjs`). A chat saved with no client name counts as Claude's only when a Claude Code transcript exists for it (`hooks/register.tsx`, `app/src/server.rs`, `server/standalone.mjs`), and the MCP server now says which agent owns each chat it registers (`server/mcp-server.mjs`).
