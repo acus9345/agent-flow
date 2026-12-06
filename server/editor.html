@@ -2800,6 +2800,8 @@ function targets() {
   const live = liveSessions()
   const picked = live.filter(s => chosen.has(s.id)).map(s => ({ id: s.id, ...pickOf(s.id) }))
   if (picked.length) return picked
+  const cur = selChat || (S && S.viewing) || ''
+  if (cur) return [{ id: cur, ...pickOf(cur) }]
   return live.length ? [{ id: live[0].id, model: '', effort: '' }] : []
 }
 // The pill names the session by its folder; the menu shows what was last typed there too.
@@ -2819,9 +2821,9 @@ function renderSess() {
   const live = liveSessions()
   const t = targets()
   const b = el('sess')
-  if (!live.length) { chipText(b, 'This chat'); b.title = 'No other chat connected'; }
+  if (!t.length) { chipText(b, 'This chat'); b.title = 'No other chat connected'; }
   else if (t.length === 1) {
-    const s = live.find(x => x.id === t[0].id)
+    const s = live.find(x => x.id === t[0].id) || (S && S.savedChats && S.savedChats[t[0].id])
     chipText(b, s ? shortLabel(s) : 'session')
     b.title = 'Runs in this chat. Click to pick more.'
   } else {

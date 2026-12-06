@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.1.10] - 2026-12-06
+
+- Fix `targets()` in `server/editor.html` to always target the clicked chat (`selChat || S.viewing`) instead of defaulting to `live[0]` (which routed offline Claude chat tasks to Antigravity), and show offline selected chats in the session chip (`renderSess()`).
+- Enforce strict owner routing on `POST /api/agy` in `app/src/server.rs` (returning HTTP `409` for foreign/non-Antigravity chat IDs and propagating bridge `409`), and add immediate offline Claude delivery for both `op: 'say'` and `op: 'run'` via `claude --resume <session-id> -p "<prompt>"` in `app/src/server.rs`, `hooks/register.tsx`, and `cli/run-local.mjs`.
+- Ignore runtime `server/saved-chats.json` in `.gitignore` and expand `tests/verify-collab.mjs` to 10 test groups covering owner routing, `409` guards, `targets()` selection, and `--resume`.
+
+## [0.1.9] - 2026-12-06
+
+- Per-chat owner routing via `selChat`, Messages side tab raw (`workflow: false`) vs. workflow task bar (`workflow: true`), clicked chat remembered across reloads, and **On send** default restored without forcing `everyPrompt`.
+
+## [0.1.8] - 2026-12-06
+
+- Keep **On send** stable across progress/edit ops and document the release pipeline in the runtime note.
+
 ## [0.1.7] - 2026-12-06
 
 - Discover and list preloaded skills per agent in `server/standalone.mjs` and **Settings → Preloaded Skills** (`server/editor.html`): scans Antigravity (user, plugin, and built-in skills), Claude Code (user and plugin skills), Codex, OpenCode, dsh, Cursor (user and built-in skills), ZCode, and shared (`~/.agents/skills`), grouped by agent with live search and runtime-aware per-agent skill pickers.

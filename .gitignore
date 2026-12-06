@@ -1,5 +1,6 @@
 # Runtime & local state
 server/live.json
+server/saved-chats.json
 .env
 .env.*
 *.bak

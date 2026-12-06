@@ -1001,7 +1001,7 @@ impl Server {
         }
     }
 
-    fn post(&self, stream: &mut TcpStream, path: &str, body: Value) {
+    fn post(self: &Arc<Self>, stream: &mut TcpStream, path: &str, body: Value) {
         let plain = "text/plain; charset=utf-8";
         match path {
             "/api/hello" => {
@@ -1144,8 +1144,33 @@ impl Server {
                 let chat = text(body.get("chat"), 200);
                 let msg = text(body.get("text"), 12_000);
                 let workflow = body.get("workflow").and_then(Value::as_bool).unwrap_or(false);
-                let ok = !chat.is_empty() && !msg.trim().is_empty() && forward_to_agent(&chat, msg.trim(), workflow);
-                return send_json(stream, &json!({ "ok": ok }));
+                if chat.is_empty() || msg.trim().is_empty() {
+                    return send(stream, 400, json!({ "ok": false, "error": "missing chat or text" }).to_string().as_bytes(), "application/json; charset=utf-8");
+                }
+                let is_agy_owner = {
+                    let shared = self.shared.lock().unwrap();
+                    let saved_client = shared.saved_chats.get(&chat)
+                        .and_then(|v| v.get("client"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let live_client = shared.sessions.get(&chat)
+                        .map(|s| s.client.as_str())
+                        .unwrap_or("");
+                    let client = if !saved_client.is_empty() { saved_client } else { live_client };
+                    if !client.is_empty() {
+                        client == "antigravity"
+                    } else {
+                        is_agy_chat_id(&chat)
+                    }
+                };
+                if !is_agy_owner {
+                    return send(stream, 409, json!({ "ok": false, "error": "not an antigravity chat" }).to_string().as_bytes(), "application/json; charset=utf-8");
+                }
+                let status = forward_to_agent(&chat, msg.trim(), workflow);
+                if status == 409 {
+                    return send(stream, 409, json!({ "ok": false, "error": "foreign session id" }).to_string().as_bytes(), "application/json; charset=utf-8");
+                }
+                return send_json(stream, &json!({ "ok": status == 200 }));
             }
             "/api/op" => {
                 if let Some(op_obj) = body.get("op").and_then(Value::as_object) {
@@ -1263,6 +1288,187 @@ impl Server {
                             }
                         }
                         return send(stream, 204, b"", plain);
+                    }
+                    if op_name == "say" {
+                        let chat = text(op_obj.get("session"), 200);
+                        let msg = text(op_obj.get("text"), 20_000);
+                        let host_id = self.host.get("chat").and_then(Value::as_str).unwrap_or("");
+                        let uuid_ok = chat.len() == 36
+                            && chat.chars().enumerate().all(|(i, c)| match i {
+                                8 | 13 | 18 | 23 => c == '-',
+                                _ => c.is_ascii_hexdigit(),
+                            });
+                        if uuid_ok && !msg.trim().is_empty() && chat != host_id {
+                            let (is_live, client, cwd) = {
+                                let shared = self.shared.lock().unwrap();
+                                let live = shared.sessions.contains_key(&chat);
+                                let saved = shared.saved_chats.get(&chat);
+                                let client = saved
+                                    .and_then(|v| v.get("client"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_lowercase();
+                                let cwd = saved
+                                    .and_then(|v| v.get("cwd"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                (live, client, cwd)
+                            };
+                            let is_claude = client.is_empty() || client.contains("claude") || client == "cli";
+                            if !is_live && is_claude && !is_agy_chat_id(&chat) {
+                                let trimmed = msg.trim().to_string();
+                                {
+                                    let mut shared = self.shared.lock().unwrap();
+                                    let log = shared.ext_convos.entry(chat.clone()).or_default();
+                                    log.push(json!({ "kind": "user", "at": now_ms(), "text": trimmed, "images": 0 }));
+                                    if log.len() > 200 {
+                                        let drop_n = log.len() - 200;
+                                        log.drain(..drop_n);
+                                    }
+                                    if shared.state.is_some() {
+                                        self.broadcast(&mut shared);
+                                    }
+                                }
+                                let srv = Arc::clone(self);
+                                let chat_bg = chat.clone();
+                                let prompt_bg = trimmed.clone();
+                                thread::spawn(move || {
+                                    let mut cmd = std::process::Command::new("claude");
+                                    cmd.args(["--resume", &chat_bg, "-p", &prompt_bg]);
+                                    if !cwd.is_empty() && std::path::Path::new(&cwd).is_dir() {
+                                        cmd.current_dir(&cwd);
+                                    }
+                                    #[cfg(windows)]
+                                    {
+                                        use std::os::windows::process::CommandExt;
+                                        cmd.creation_flags(0x0800_0000);
+                                    }
+                                    let reply = match cmd.output() {
+                                        Ok(out) => {
+                                            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                                            if !s.is_empty() {
+                                                s
+                                            } else {
+                                                let e = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                                                if !e.is_empty() { e } else { "(no reply)".to_string() }
+                                            }
+                                        }
+                                        Err(e) => format!("Couldn't run claude --resume: {e}"),
+                                    };
+                                    let mut shared = srv.shared.lock().unwrap();
+                                    let log = shared.ext_convos.entry(chat_bg).or_default();
+                                    log.push(json!({ "kind": "text", "at": now_ms(), "text": reply }));
+                                    if log.len() > 200 {
+                                        let drop_n = log.len() - 200;
+                                        log.drain(..drop_n);
+                                    }
+                                    if shared.state.is_some() {
+                                        srv.broadcast(&mut shared);
+                                    }
+                                });
+                                return send(stream, 204, b"", plain);
+                            }
+                        }
+                    }
+                    if op_name == "run" {
+                        let typed = text(op_obj.get("task"), 20_000);
+                        let files: Vec<String> = op_obj
+                            .get("files")
+                            .and_then(Value::as_array)
+                            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).filter(|s| !s.is_empty()).take(20).collect())
+                            .unwrap_or_default();
+                        let task_body = if files.is_empty() {
+                            typed.trim().to_string()
+                        } else {
+                            let list = files.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n");
+                            format!("{}\n\nAttached files (open each with the Read tool, which shows images too):\n{}", typed.trim(), list)
+                        };
+                        let host_id = self.host.get("chat").and_then(Value::as_str).unwrap_or("");
+                        let first_target = op_obj
+                            .get("targets")
+                            .and_then(Value::as_array)
+                            .and_then(|arr| arr.first())
+                            .and_then(|v| v.get("id"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let uuid_ok = first_target.len() == 36
+                            && first_target.chars().enumerate().all(|(i, c)| match i {
+                                8 | 13 | 18 | 23 => c == '-',
+                                _ => c.is_ascii_hexdigit(),
+                            });
+                        if uuid_ok && !task_body.is_empty() && first_target != host_id {
+                            let (is_live, client, cwd) = {
+                                let shared = self.shared.lock().unwrap();
+                                let live = shared.sessions.contains_key(&first_target);
+                                let saved = shared.saved_chats.get(&first_target);
+                                let client = saved
+                                    .and_then(|v| v.get("client"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_lowercase();
+                                let cwd = saved
+                                    .and_then(|v| v.get("cwd"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                (live, client, cwd)
+                            };
+                            let is_claude = client.is_empty() || client.contains("claude") || client == "cli";
+                            if !is_live && is_claude && !is_agy_chat_id(&first_target) {
+                                {
+                                    let mut shared = self.shared.lock().unwrap();
+                                    let log = shared.ext_convos.entry(first_target.clone()).or_default();
+                                    log.push(json!({ "kind": "user", "at": now_ms(), "text": typed.trim(), "images": files.len() }));
+                                    if log.len() > 200 {
+                                        let drop_n = log.len() - 200;
+                                        log.drain(..drop_n);
+                                    }
+                                    if shared.state.is_some() {
+                                        self.broadcast(&mut shared);
+                                    }
+                                }
+                                let srv = Arc::clone(self);
+                                let chat_bg = first_target.clone();
+                                let prompt_bg = task_body.clone();
+                                thread::spawn(move || {
+                                    let mut cmd = std::process::Command::new("claude");
+                                    cmd.args(["--resume", &chat_bg, "-p", &prompt_bg]);
+                                    if !cwd.is_empty() && std::path::Path::new(&cwd).is_dir() {
+                                        cmd.current_dir(&cwd);
+                                    }
+                                    #[cfg(windows)]
+                                    {
+                                        use std::os::windows::process::CommandExt;
+                                        cmd.creation_flags(0x0800_0000);
+                                    }
+                                    let reply = match cmd.output() {
+                                        Ok(out) => {
+                                            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                                            if !s.is_empty() {
+                                                s
+                                            } else {
+                                                let e = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                                                if !e.is_empty() { e } else { "(no reply)".to_string() }
+                                            }
+                                        }
+                                        Err(e) => format!("Couldn't run claude --resume: {e}"),
+                                    };
+                                    let mut shared = srv.shared.lock().unwrap();
+                                    let log = shared.ext_convos.entry(chat_bg).or_default();
+                                    log.push(json!({ "kind": "text", "at": now_ms(), "text": reply }));
+                                    if log.len() > 200 {
+                                        let drop_n = log.len() - 200;
+                                        log.drain(..drop_n);
+                                    }
+                                    if shared.state.is_some() {
+                                        srv.broadcast(&mut shared);
+                                    }
+                                });
+                                return send(stream, 204, b"", plain);
+                            }
+                        }
                     }
                 }
                 let seq = self.shared.lock().unwrap().state_seq;
@@ -1406,16 +1612,16 @@ fn main() {
 }
 
 /// agy-inject: hand a dock submission straight to the Antigravity conversation
-/// (loopback HTTP, no browser CORS involved). Returns false when the bridge is
-/// not installed or not running, so the caller can fall back to the queue.
-fn forward_to_agent(chat: &str, text: &str, workflow: bool) -> bool {
+/// (loopback HTTP, no browser CORS involved). Returns HTTP status (200 on ok,
+/// 409 on foreign session id, 503 when bridge is unreachable).
+fn forward_to_agent(chat: &str, text: &str, workflow: bool) -> u16 {
     use std::io::{Read, Write};
     use std::net::{TcpStream, ToSocketAddrs};
     use std::time::Duration;
 
     let safe_chat: String = chat.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     if safe_chat.is_empty() {
-        return false;
+        return 400;
     }
     let payload = serde_json::json!({ "prompt": text, "workflow": workflow }).to_string();
     let req = format!(
@@ -1427,19 +1633,25 @@ fn forward_to_agent(chat: &str, text: &str, workflow: bool) -> bool {
     let addr = match ("127.0.0.1", 9334u16).to_socket_addrs() {
         Ok(mut it) => match it.next() {
             Some(a) => a,
-            None => return false,
+            None => return 503,
         },
-        Err(_) => return false,
+        Err(_) => return 503,
     };
     let mut stream = match TcpStream::connect_timeout(&addr, Duration::from_millis(600)) {
         Ok(s) => s,
-        Err(_) => return false,
+        Err(_) => return 503,
     };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
     if stream.write_all(req.as_bytes()).is_err() {
-        return false;
+        return 503;
     }
     let mut buf = String::new();
     let _ = stream.read_to_string(&mut buf);
-    buf.starts_with("HTTP/1.1 200") || buf.starts_with("HTTP/1.0 200")
+    if buf.starts_with("HTTP/1.1 200") || buf.starts_with("HTTP/1.0 200") {
+        200
+    } else if buf.starts_with("HTTP/1.1 409") || buf.starts_with("HTTP/1.0 409") {
+        409
+    } else {
+        503
+    }
 }

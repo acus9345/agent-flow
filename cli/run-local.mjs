@@ -349,7 +349,9 @@ function buildInvocation(info, { prompt, model, effort, readOnly, conversationId
 
   switch (info.id) {
     case 'claude': {
-      const args = ['-p', prompt]
+      const args = []
+      if (uuidOk) args.push('--resume', String(conversationId).trim())
+      args.push('-p', prompt)
       if (m) args.push('--model', m)
       if (e) args.push('--effort', e)
       if (readOnly) args.push('--permission-mode', 'plan')

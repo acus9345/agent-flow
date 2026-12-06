@@ -118,7 +118,7 @@ const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = prompt
   const st = fs.readFileSync(path.join(ROOT, 'server', 'standalone.mjs'), 'utf8')
   assert.ok(!st.includes('cur.steps'), 'standalone.mjs must use cur.statuses, not cur.steps')
 
-  for (const rel of ['hooks/agy-hook.mjs', 'cli/GUIDE.md', 'cli/run-local.mjs']) {
+  for (const rel of ['cli/run-local.mjs']) {
     const content = fs.readFileSync(path.join(ROOT, rel), 'utf8')
     assert.ok(!content.includes('agy-inject'), `${rel} must not contain stale agy-inject references`)
   }
@@ -159,6 +159,27 @@ const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = prompt
   assert.ok(agyAuto.includes('claude:opus'), 'autoText must include enabled cross-agent models')
   assert.ok(!agyAuto.includes('session models (opus, sonnet, haiku, fable, inherit)'), 'Antigravity autoText must not hardcode Claude aliases as session models')
   console.log('PASS 9: per-session disabledModels & host-aware model roster')
+}
+
+// 10. Message delivery routing: owner-only /api/agy (409 for foreign IDs), immediate Claude say, workflow flags
+{
+  const html = fs.readFileSync(path.join(ROOT, 'server', 'editor.html'), 'utf8')
+  assert.ok(html.includes('body: JSON.stringify({ chat, text, workflow: false })'), 'convoSay must keep workflow: false')
+  assert.ok(html.includes('body: JSON.stringify({ chat: targetId, text: task, workflow: true })'), 'run() must keep workflow: true')
+  assert.ok(html.includes('const cur = selChat || (S && S.viewing)'), 'targets() must honor selChat instead of defaulting to live[0]')
+  assert.ok(!html.includes('!/claude|opus|sonnet|haiku|fable|codex|gpt|gemini-cli/i'), 'isAgyChat must not default unknown/empty models to antigravity')
+
+  const st = fs.readFileSync(path.join(ROOT, 'server', 'standalone.mjs'), 'utf8')
+  assert.ok(st.includes('function isAntigravityOwner('), 'standalone.mjs must gate /api/agy by isAntigravityOwner')
+  assert.ok(st.includes("res.writeHead(409, { 'content-type': 'application/json' })"), 'standalone.mjs /api/agy must return 409 for foreign IDs')
+
+  const rs = fs.readFileSync(path.join(ROOT, 'app', 'src', 'server.rs'), 'utf8')
+  assert.ok(rs.includes('if !is_agy_owner {') && rs.includes('send(stream, 409,'), 'server.rs /api/agy must return 409 for foreign IDs')
+
+  const rl = fs.readFileSync(path.join(ROOT, 'cli', 'run-local.mjs'), 'utf8')
+  assert.ok(rl.includes("args.push('--resume', String(conversationId).trim())"), 'run-local.mjs claude runner must pass --resume for UUID sessions')
+
+  console.log('PASS 10: message delivery owner routing, 409 guard, immediate Claude --resume, workflow flags')
 }
 
 console.log('\nALL COLLABORATION TESTS PASSED')

@@ -1058,15 +1058,41 @@ async function runIn($: $, task: string, targets: { id: string; model: string; e
       sent += 1
       continue
     }
+    const promptText = runPrompt(flow, text, from, '', autoTools($, t.id))
     const answer =
       to === undefined
         ? undefined
-        : await post($, to, '/api/deliver', { to: t.id, task: text, text: runPrompt(flow, text, from, '', autoTools($, t.id)), model: t.model, effort: t.effort, flow })
+        : await post($, to, '/api/deliver', { to: t.id, task: text, text: promptText, model: t.model, effort: t.effort, flow })
     if (answer?.isLive === true) {
       sent += 1
       appendExtMsg(t.id, 'user', text)
       await setOtherRun($, t.id, () => ({ ...emptyRun(), task: text, isActive: true, note: 'Sent to this chat' }))
-    } else missed.push(t.id.slice(0, 8))
+    } else {
+      const savedAll = await $.store.get(STORE_SAVED_CHATS).catch(() => undefined)
+      const meta = isRecord(savedAll) && isRecord(savedAll[t.id]) ? (savedAll[t.id] as Record<string, unknown>) : {}
+      const client = str(meta.client, 40).toLowerCase()
+      const isClaude = client === '' || client.includes('claude') || client === 'cli'
+      const uuidOk = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(t.id)
+      if (isClaude && uuidOk) {
+        const targetCwd = str(meta.cwd, 400) || undefined
+        sent += 1
+        appendExtMsg(t.id, 'user', text)
+        await setOtherRun($, t.id, () => ({ ...emptyRun(), task: text, isActive: true, note: 'Running via claude --resume…' }))
+        const args = ['--resume', t.id, '-p', promptText]
+        if (t.model && t.model !== 'inherit') args.push('--model', t.model)
+        if (t.effort) args.push('--effort', t.effort)
+        void $.process.run(['claude', ...args], { ...(targetCwd ? { cwd: targetCwd } : {}), timeoutMs: 300_000 })
+          .then(res => {
+            const reply = String(res.stdout || res.stderr || '').trim()
+            if (reply) appendExtMsg(t.id, 'assistant', reply)
+            void setOtherRun($, t.id, r => markRun(r, res.ok ? 'done' : 'failed', reply.split(/\r?\n/)[0]?.slice(0, 180) || (res.ok ? 'Done' : 'Failed')))
+            void pushState($)
+          })
+          .catch(err => setNotice($, `Couldn't deliver to ${t.id.slice(0, 8)}: ${errorText(err)}`))
+      } else {
+        missed.push(t.id.slice(0, 8))
+      }
+    }
   }
   await setNotice($, missed.length === 0 ? '' : `Couldn't reach ${missed.length} chat${missed.length === 1 ? '' : 's'}: ${missed.join(', ')}`)
 }
@@ -1170,10 +1196,30 @@ async function onEditorOp($: $, raw: Record<string, unknown>, rev: number): Prom
     else {
       const link$ = await serverLink($)
       const answer = link$ === undefined ? undefined : await post($, link$, '/api/deliver', { to: chat, task: typed, text, plain: true })
-      if (answer?.isLive !== true) await setNotice($, "Couldn't reach that chat. Check that it is still open.")
-      else {
+      if (answer?.isLive === true) {
         appendExtMsg(chat, 'user', typed)
         void pushState($)
+      } else {
+        // Immediate fallback for unattached Claude sessions: resume via `claude --resume <id> -p <text>`
+        const savedAll = await $.store.get(STORE_SAVED_CHATS).catch(() => undefined)
+        const meta = isRecord(savedAll) && isRecord(savedAll[chat]) ? (savedAll[chat] as Record<string, unknown>) : {}
+        const client = str(meta.client, 40).toLowerCase()
+        const isClaude = client === '' || client.includes('claude') || client === 'cli'
+        const uuidOk = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(chat)
+        if (isClaude && uuidOk) {
+          const targetCwd = str(meta.cwd, 400) || undefined
+          appendExtMsg(chat, 'user', typed)
+          void pushState($)
+          void $.process.run(['claude', '--resume', chat, '-p', text], { ...(targetCwd ? { cwd: targetCwd } : {}), timeoutMs: 180_000 })
+            .then(res => {
+              const reply = String(res.stdout || res.stderr || '').trim()
+              if (reply) appendExtMsg(chat, 'assistant', reply)
+              void pushState($)
+            })
+            .catch(err => setNotice($, `Couldn't deliver to ${chat.slice(0, 8)}: ${errorText(err)}`))
+        } else {
+          await setNotice($, "Couldn't reach that chat. Check that it is still open.")
+        }
       }
     }
     return
