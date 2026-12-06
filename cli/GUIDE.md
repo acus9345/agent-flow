@@ -46,12 +46,12 @@ arrange
 ```
 
 - Fields for `add` and `set`: `--kind --title --task --prompt --model --effort --runner --read-only --can-edit --share-memory --preload-skills --skills --enabled --ask-first --rounds --command --squad --members`.
-- Models: you can use **any model listed in the model selector** (`show` prints `Models:` with the session models `opus`, `sonnet`, `haiku`, `fable`, `inherit` plus any cross-agent models enabled in **Settings → Models**, such as `antigravity:gemini-3.1-pro` or `codex:gpt-6-luna`; pair cross-agent models with `--runner <runtime>`). Effort: `low`, `medium`, `high`, `xhigh`, `max`, or empty for default.
+- Models: you can use **any model listed in the model selector** (`show` prints `Models (<host>):` with all enabled models for the active session's runtime plus `inherit`, and any cross-agent models enabled in **Settings → Models**, such as `claude:opus`, `antigravity:Gemini 4 Neon`, or `codex:gpt-6-luna`; pair cross-agent models with `--runner <runtime>`). Effort: `low`, `medium`, `high`, `xhigh`, `max`, or empty for default.
 - `--runner`: `claude` (default), `antigravity`, `codex`, `opencode`, `dsh`, `cursor`, `zcode`.
 - `--prompt` replaces a subagent's whole system prompt.
 - `--preload-skills on|off|default` toggles skill preloading (default on except Haiku); `--skills a,b|all|none|default` picks specific skills.
 - Edit any existing wire in place: `wire <from> <to> [--when "..."] [--payload diff|failures|summary|verdict|"..."] [--ask-back on|off] [--max N] [--on-limit ask|continue|stop|draft-pr] [--when-agent "CTO=when blocked;Worker=..."]`.
-- Update global settings: `settings [--memory-team on|off] [--memory-subagents on|off] [--tailor-handoff on|off] [--checkpoint on|off] [--every-prompt on|off] [--extra-models runner:model,...|none]`.
+- Update settings: `settings [--memory-team on|off] [--memory-subagents on|off] [--tailor-handoff on|off] [--checkpoint on|off] [--every-prompt on|off] [--extra-models runner:model,...|none] [--disabled-models runner:model,...|none]`.
 
 ## Team management playbook (Auto mode)
 
@@ -110,7 +110,7 @@ TELL <next agent>: <1-2 line tailored note, if helpful>
 
 Follow provider Terms of Service whenever orchestrating multiple agents or local CLIs:
 
-1. **Native first; external runners only when configured or requested**: Use native subagents inside the active host session by default. Dispatch to another local CLI (`--runner antigravity|claude|codex|opencode|dsh|cursor|zcode`) only when the user configured that runner/model in the workflow or explicitly asked for cross-provider execution.
+1. **User-enabled cross-agent choice (no forced switching)**: Use native subagents in the active host session by default when no cross-agent models are enabled or when shared context / `SendMessage` resumption is best. When the user has enabled cross-agent models in **Settings → Models** (or explicitly asked for cross-provider execution), you are free to choose those runners (`--runner antigravity|claude|codex|opencode|dsh|cursor|zcode`) for roles where a second model family or specialist adds value (such as independent review or critique), without forcing cross-agent calls where native subagents fit better.
 2. **Official unmodified CLIs and user-owned auth only**: Invoke only official, unmodified local CLIs (`claude`, `agy`, `codex`, `opencode`, `dsh`, `cursor-agent`, `zcode`) using the user's own local authentication or API keys. Never extract, copy, spoof, or proxy OAuth/session tokens between providers or resell/intermediate access.
 3. **User-initiated, bounded execution**: Run workflows only in response to explicit user requests. Never launch unattended infinite background loops, bypass rate limits, or circumvent provider permission checks.
 
@@ -170,3 +170,4 @@ run-agent codex --prompt "Review git diff for edge cases" --read-only
 
 - In Claude Code, report step progress with the `flow_step` MCP tool; in other local agents (Antigravity, Codex, OpenCode, dsh, Cursor, ZCode), use the `agent-flow` MCP server's `flow_step` tool or `af.mjs step ...`.
 - Run `arrange` after reshaping the chart so steps read cleanly left to right.
+

@@ -77,29 +77,53 @@ function writeStore(store) {
 }
 
 function discoverSkills() {
-  const roots = [
-    [join(HOME, '.claude', 'skills'), 'userSettings'],
-    [join(HOME, '.agents', 'skills'), 'agents'],
-    [join(HOME, '.gemini', 'config', 'skills'), 'antigravity'],
-    [join(HOME, '.codex', 'skills'), 'codex'],
-    [join(HOME, '.cursor', 'skills'), 'cursor'],
-    [join(HOME, '.dsh', 'skills'), 'dsh'],
-    [join(HOME, '.zcode', 'skills'), 'zcode'],
-    [join(HOME, '.config', 'opencode', 'skills'), 'opencode'],
-  ]
-  const byName = new Map()
-  for (const [dir, source] of roots) {
-    if (!existsSync(dir)) continue
+  const out = []
+  const seen = new Set()
+  const addFromDir = (dir, runner, source, pluginName = '') => {
+    if (!existsSync(dir)) return
     let entries = []
-    try { entries = readdirSync(dir, { withFileTypes: true }) } catch { continue }
+    try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return }
     for (const ent of entries) {
-      if (!ent.isDirectory() || ent.name.startsWith('.') || byName.has(ent.name)) continue
-      if (existsSync(join(dir, ent.name, 'SKILL.md'))) {
-        byName.set(ent.name, { name: ent.name, source })
-      }
+      if (!ent.isDirectory() || ent.name.startsWith('.')) continue
+      const skillMd = join(dir, ent.name, 'SKILL.md')
+      if (!existsSync(skillMd)) continue
+      const key = `${runner}:${ent.name}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      let tokens = 0
+      try { tokens = Math.max(1, Math.round(statSync(skillMd).size / 4)) } catch {}
+      out.push({ name: ent.name, runner, source, ...(pluginName ? { pluginName } : {}), ...(tokens ? { tokens } : {}) })
     }
   }
-  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name))
+  const addPluginsDir = (pluginsRoot, runner) => {
+    if (!existsSync(pluginsRoot)) return
+    let plugins = []
+    try { plugins = readdirSync(pluginsRoot, { withFileTypes: true }) } catch { return }
+    for (const p of plugins) {
+      if (!p.isDirectory() || p.name.startsWith('.')) continue
+      addFromDir(join(pluginsRoot, p.name, 'skills'), runner, 'plugin', p.name)
+    }
+  }
+
+  // Antigravity: user skills, plugin skills, and built-in skills
+  addFromDir(join(HOME, '.gemini', 'config', 'skills'), 'antigravity', 'user')
+  addPluginsDir(join(HOME, '.gemini', 'config', 'plugins'), 'antigravity')
+  addFromDir(join(HOME, '.gemini', 'antigravity', 'builtin', 'skills'), 'antigravity', 'bundled')
+
+  // Claude Code: user skills and plugin skills
+  addFromDir(join(HOME, '.claude', 'skills'), 'claude', 'user')
+  addPluginsDir(join(HOME, '.claude', 'plugins'), 'claude')
+
+  // Codex, OpenCode, dsh, Cursor, ZCode, and shared (~/.agents/skills)
+  addFromDir(join(HOME, '.codex', 'skills'), 'codex', 'user')
+  addFromDir(join(HOME, '.config', 'opencode', 'skills'), 'opencode', 'user')
+  addFromDir(join(HOME, '.dsh', 'skills'), 'dsh', 'user')
+  addFromDir(join(HOME, '.cursor', 'skills'), 'cursor', 'user')
+  addFromDir(join(HOME, '.cursor', 'skills-cursor'), 'cursor', 'bundled')
+  addFromDir(join(HOME, '.zcode', 'skills'), 'zcode', 'user')
+  addFromDir(join(HOME, '.agents', 'skills'), 'shared', 'shared')
+
+  return out.sort((a, b) => a.runner.localeCompare(b.runner) || a.name.localeCompare(b.name))
 }
 
 let store = readStore()

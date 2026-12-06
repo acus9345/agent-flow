@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-06
+
+- Discover and list preloaded skills per agent in `server/standalone.mjs` and **Settings → Preloaded Skills** (`server/editor.html`): scans Antigravity (user, plugin, and built-in skills), Claude Code (user and plugin skills), Codex, OpenCode, dsh, Cursor (user and built-in skills), ZCode, and shared (`~/.agents/skills`), grouped by agent with live search and runtime-aware per-agent skill pickers.
+- Update Auto-mode and `cli/GUIDE.md` cross-agent guidance (`hooks/prompts.ts`, `cli/GUIDE.md`) so main agents freely choose between native subagents and enabled cross-agent models in **Settings → Models** based on role fit without forcing cross-agent switches, and make MCP `summarizeFlow` (`server/mcp-server.mjs`) report host-aware session models + `disabledModels` filtering.
+
 ## [0.1.6] - 2026-12-06
 
 - Discover real local models for all installed agents in `cli/run-local.mjs`: added discovery for **dsh** (`~/.dsh/profiles/*/*.yml` / `dsh headless --dump-config`), **ZCode** (`~/.zcode/v2/provider_config.json`), **OpenCode** (`~/.config/opencode/opencode.json` / `opencode models`), and **Cursor** (`cursor-agent --list-models` or `auto` fallback) alongside Antigravity, Claude, and Codex.

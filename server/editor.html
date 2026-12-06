@@ -4174,22 +4174,54 @@ async function confirmRuntimeSwitch(prevRunner, nextRunner, agentName) {
 const isHaikuModel = m => /haiku/i.test(m || '')
 const preloadSkillsOn = a => (a && typeof a.preloadSkills === 'boolean' ? a.preloadSkills : !isHaikuModel(a && a.model))
 const availSkills = () => (S && Array.isArray(S.skills) ? S.skills : [])
+function skillRunnerOf(s) {
+  if (!s) return 'claude'
+  if (s.runner) return s.runner
+  if (['antigravity', 'claude', 'codex', 'opencode', 'dsh', 'cursor', 'zcode', 'shared'].includes(s.source)) return s.source
+  if (s.source === 'agents') return 'shared'
+  return 'claude'
+}
+function skillRunnerLabel(r) {
+  if (r === 'shared') return 'Shared (~/.agents)'
+  return runnerShort(r)
+}
+function skillsForAgent(a) {
+  const all = availSkills()
+  const targetRunner = (a && a.runner) || activeSessionRunner()
+  const matched = []
+  const seen = new Set()
+  for (const s of all) {
+    const r = skillRunnerOf(s)
+    if (r === targetRunner && !seen.has(s.name)) { seen.add(s.name); matched.push(s) }
+  }
+  for (const s of all) {
+    const r = skillRunnerOf(s)
+    if (r === 'shared' && !seen.has(s.name)) { seen.add(s.name); matched.push(s) }
+  }
+  if (matched.length) return matched
+  const fallback = []
+  for (const s of all) {
+    if (!seen.has(s.name)) { seen.add(s.name); fallback.push(s) }
+  }
+  return fallback
+}
 function skillSourceLabel(s) {
   if (!s) return ''
   if (s.pluginName) return 'plugin · ' + s.pluginName
   if (s.source === 'userSettings' || s.source === 'user') return 'user'
   if (s.source === 'projectSettings' || s.source === 'project') return 'project'
-  if (s.source === 'bundled') return 'built-in'
+  if (s.source === 'bundled' || s.source === 'builtin') return 'built-in'
+  if (s.source === 'shared' || s.source === 'agents') return 'shared'
   return s.source || 'skill'
 }
 function enabledSkillSet(a) {
-  const all = availSkills().map(s => s.name)
+  const all = skillsForAgent(a).map(s => s.name)
   if (Array.isArray(a && a.skills)) return new Set(a.skills)
   return preloadSkillsOn(a) ? new Set(all) : new Set()
 }
 function agentSkillBadge(a) {
   if (!preloadSkillsOn(a)) return { text: 'off', off: true }
-  const all = availSkills()
+  const all = skillsForAgent(a)
   if (Array.isArray(a && a.skills)) return { text: String(a.skills.length), off: a.skills.length === 0 }
   return { text: all.length ? String(all.length) : 'all', off: false }
 }
@@ -4639,45 +4671,69 @@ function renderSettingsBody(keepScroll) {
 
   if (settingsTab === 'skills') {
     const all = availSkills()
-    const q = (settingsQuery || '').trim().toLowerCase()
-    const shown = all.filter(s => !q || s.name.toLowerCase().includes(q) || skillSourceLabel(s).toLowerCase().includes(q))
+    const host = activeSessionRunner()
+    const q = (skillFilter || settingsQuery || '').trim().toLowerCase()
+    const shown = all.filter(s => !q || s.name.toLowerCase().includes(q) || skillSourceLabel(s).toLowerCase().includes(q) || skillRunnerLabel(skillRunnerOf(s)).toLowerCase().includes(q))
+    const order = [host, ...['antigravity', 'claude', 'codex', 'opencode', 'dsh', 'cursor', 'zcode', 'shared'].filter(r => r !== host)]
+    const byRunner = new Map()
+    for (const s of shown) {
+      const r = skillRunnerOf(s)
+      if (!byRunner.has(r)) byRunner.set(r, [])
+      byRunner.get(r).push(s)
+    }
+    const groups = [...order.filter(r => byRunner.has(r)), ...[...byRunner.keys()].filter(r => !order.includes(r))]
     const wrap = document.createElement('div')
     wrap.innerHTML = `
       <div class="set-hdr">
         <h2 class="set-title">Preloaded Skills</h2>
-        <p class="set-sub">Installed skills available to preload into agents before turn 1. Enabled by default for every model except Haiku — select an agent on the left to pick skills one by one.</p>
+        <p class="set-sub">Installed skills discovered for every local agent (Antigravity, Claude, Codex, OpenCode, dsh, Cursor, ZCode, and shared). Enabled by default for every model except Haiku — select an agent on the left to pick skills one by one.</p>
       </div>
       <div class="set-group">
         <div class="set-ghead">
-          <h3 class="set-gtitle">Installed skills (${all.length})</h3>
+          <h3 class="set-gtitle" style="font-variant-numeric:tabular-nums">Installed skills by agent (${all.length})</h3>
           <button type="button" id="skRefreshAll">Refresh skills</button>
         </div>
-        <div class="set-card" id="skOverviewCard"></div>
+        <div class="set-card">
+          <div class="sk-bar">
+            <input type="search" class="sk-filter" id="skOverviewFilter" placeholder="Filter skills or agents…" spellcheck="false">
+          </div>
+          <div id="skOverviewCard"></div>
+        </div>
       </div>`
     body.appendChild(wrap)
+    const sf = el('skOverviewFilter')
+    sf.value = skillFilter
+    sf.addEventListener('input', () => { skillFilter = sf.value; renderSettingsBody(true) })
     el('skRefreshAll').addEventListener('click', () => { send({ op: 'refresh-skills' }); toast('Refreshing skills…') })
     const card = el('skOverviewCard')
     if (!shown.length) {
-      card.innerHTML = `<div class="sk-empty">${all.length ? 'No skills match your search.' : 'No skills detected yet. Click Refresh skills to rescan this session.'}</div>`
+      card.innerHTML = `<div class="sk-empty">${all.length ? 'No skills match your search.' : 'No skills detected yet. Click Refresh skills to rescan installed local agents.'}</div>`
     } else {
-      for (const s of shown) {
-        const row = document.createElement('div')
-        row.className = 'sk-row'
-        row.style.cursor = 'default'
-        const meta = [skillSourceLabel(s), s.tokens ? '~' + s.tokens + ' tokens' : ''].filter(Boolean)
-        row.innerHTML = `<div class="sk-main"><div class="sk-name"></div><div class="sk-meta"></div></div>`
-        row.querySelector('.sk-name').textContent = s.name
-        const metaEl = row.querySelector('.sk-meta')
-        const tag = document.createElement('span')
-        tag.className = 'sk-tag'
-        tag.textContent = skillSourceLabel(s)
-        metaEl.appendChild(tag)
-        if (s.tokens) {
-          const tk = document.createElement('span')
-          tk.textContent = '~' + s.tokens + ' tokens'
-          metaEl.appendChild(tk)
+      for (const r of groups) {
+        const items = byRunner.get(r) || []
+        const gh = document.createElement('div')
+        gh.className = 'set-sec'
+        gh.style.padding = '10px 14px 4px'
+        gh.textContent = `${skillRunnerLabel(r)} (${items.length})`
+        card.appendChild(gh)
+        for (const s of items) {
+          const row = document.createElement('div')
+          row.className = 'sk-row'
+          row.style.cursor = 'default'
+          row.innerHTML = `<div class="sk-main"><div class="sk-name"></div><div class="sk-meta"></div></div>`
+          row.querySelector('.sk-name').textContent = s.name
+          const metaEl = row.querySelector('.sk-meta')
+          const tag = document.createElement('span')
+          tag.className = 'sk-tag'
+          tag.textContent = skillSourceLabel(s)
+          metaEl.appendChild(tag)
+          if (s.tokens) {
+            const tk = document.createElement('span')
+            tk.textContent = '~' + s.tokens + ' tokens'
+            metaEl.appendChild(tk)
+          }
+          card.appendChild(row)
         }
-        card.appendChild(row)
       }
     }
     body.scrollTop = prevScroll
@@ -4693,7 +4749,7 @@ function renderSettingsBody(keepScroll) {
     : `Subagent · ${a.runner && a.runner !== 'claude' ? runnerShort(a.runner) + ' · ' : ''}${a.model}${a.effort ? ' · ' + a.effort : ''}`
   const isOn = preloadSkillsOn(a)
   const isDefHaiku = isHaikuModel(a.model)
-  const all = availSkills()
+  const all = skillsForAgent(a)
   const allNames = all.map(s => s.name)
   const enabled = enabledSkillSet(a)
   const effectiveCount = isOn ? enabled.size : 0

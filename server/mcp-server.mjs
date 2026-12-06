@@ -13,7 +13,7 @@ import { spawn, spawnSync } from 'node:child_process'
 
 process.removeAllListeners('warning')
 const { normalizeFlow, ordered, preloadSkillsOn, runnerOf, stepNumbers, teamOf } = await import('../hooks/flow.ts')
-const { detectLocalAgents, runLocalAgent } = await import('../cli/run-local.mjs')
+const { detectLocalAgents, discoverLocalModels, runLocalAgent } = await import('../cli/run-local.mjs')
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = dirname(HERE)
@@ -357,8 +357,15 @@ async function sendOp(op, chat) {
 
 function summarizeFlow(flow, chat) {
   const no = stepNumbers(flow)
-  const extra = Array.isArray(flow.extraModels) && flow.extraModels.length ? ` | cross-agent: ${flow.extraModels.join(', ')}` : ''
-  const lines = [`Chat: ${chat}`, `Mode: ${flow.auto ? 'auto' : 'workflow'}`, `Models: opus, sonnet, haiku, fable, inherit${extra}`]
+  const host = ['claude', 'antigravity', 'codex', 'opencode', 'dsh', 'cursor', 'zcode'].includes(clientSlug) ? clientSlug : 'claude'
+  const disabled = new Set(Array.isArray(flow.disabledModels) ? flow.disabledModels : [])
+  const discovered = (() => { try { return discoverLocalModels() } catch { return [] } })()
+  const own = discovered.filter(m => m.runner === host).map(m => m.value)
+  const ownList = (own.length ? own : (host === 'claude' ? ['opus', 'sonnet', 'haiku', 'fable'] : []))
+    .filter(v => !disabled.has(v) && !disabled.has(`${host}:${v}`))
+  const extras = (Array.isArray(flow.extraModels) ? flow.extraModels : []).filter(k => !disabled.has(k) && !k.startsWith(`${host}:`))
+  const extra = extras.length ? ` | cross-agent: ${extras.join(', ')}` : ''
+  const lines = [`Chat: ${chat}`, `Mode: ${flow.auto ? 'auto' : 'workflow'}`, `Models (${host}): ${[...ownList, 'inherit'].join(', ')}${extra}`]
   const steps = ordered(flow)
   lines.push(steps.length ? 'Steps:' : 'No steps yet.')
   for (const n of steps) {
