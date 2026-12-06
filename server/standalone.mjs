@@ -5,7 +5,7 @@
 // the exact same store and editor UI.
 import { createServer } from 'node:http'
 import { randomBytes } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -73,6 +73,16 @@ function readStore() {
 
 function writeStore(store) {
   mkdirSync(dirname(STORE_FILE), { recursive: true })
+  // Debug (AGY_DEBUG_STORE=1): which write turns "On send" off, and for which chat.
+  if (process.env.AGY_DEBUG_STORE === '1') {
+    try {
+      const off = Object.entries(store).filter(([k, v]) => k.startsWith('flow:') && v && v.everyPrompt === false).map(([k]) => k.slice(5))
+      if (off.length) {
+        appendFileSync(join(homedir(), 'agy-inject-flow-writes.log'),
+          `${new Date().toISOString()} everyPrompt=false ${off.join(',')} lastOp=${globalThis.__agyLastOp ?? '-'}\n`)
+      }
+    } catch { }
+  }
   writeFileSync(STORE_FILE, JSON.stringify(store, null, 2), 'utf8')
 }
 
@@ -302,7 +312,15 @@ function loadFlow(chatId) {
 
 function saveFlow(chatId, nextFlow) {
   store = readStore()
-  store[`flow:${chatId}`] = ownPart(nextFlow)
+  const own = ownPart(nextFlow)
+  // Only the `every` op may change On send. Progress/edit ops carry a snapshot
+  // taken when the flow was loaded; writing that back used to flip the flag off
+  // every few seconds while a run reported progress.
+  const prev = store[`flow:${chatId}`]
+  if (prev && typeof prev.everyPrompt === 'boolean' && globalThis.__agyLastOp !== 'every') {
+    own.everyPrompt = prev.everyPrompt
+  }
+  store[`flow:${chatId}`] = own
   store.flow = { ...(store.flow && typeof store.flow === 'object' ? store.flow : {}), ...sharedPart(nextFlow) }
   if (!store.chats || typeof store.chats !== 'object') store.chats = {}
   if (!store.chats[chatId]) store.chats[chatId] = Date.now()
@@ -597,6 +615,7 @@ function broadcast() {
 }
 
 async function handleOp(raw, rev) {
+  globalThis.__agyLastOp = raw && raw.op ? String(raw.op) : ''
   syncViewing()
   appliedRev = Math.max(appliedRev, Number(rev) || 0)
   if (!raw || typeof raw !== 'object') return
