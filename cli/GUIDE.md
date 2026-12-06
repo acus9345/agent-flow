@@ -171,3 +171,16 @@ run-agent codex --prompt "Review git diff for edge cases" --read-only
 - In Claude Code, report step progress with the `flow_step` MCP tool; in other local agents (Antigravity, Codex, OpenCode, dsh, Cursor, ZCode), use the `agent-flow` MCP server's `flow_step` tool or `af.mjs step ...`.
 - Run `arrange` after reshaping the chart so steps read cleanly left to right.
 
+
+
+## Releasing the agy-inject toolkit
+
+When the user says "release it" (or "ship it"):
+
+```bash
+node cli/af.mjs release              # gates -> pack -> SHA256SUMS -> notes
+node cli/af.mjs release --dry-run    # gates only
+node cli/af.mjs release --bump patch # bump first
+```
+
+Gates are `install --check` + `ship --check`; a failure aborts before packing. Never pack or publish by hand.

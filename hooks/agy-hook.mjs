@@ -177,6 +177,7 @@ function antigravityRuntimeNote(chatId) {
     `- Report step progress using Agent Flow MCP tool \`flow_step\` (passing \`chat: "${chatId}"\`) or \`node "${rootPosix}/cli/af.mjs" --chat "${chatId}" step <id> running|done|failed|skipped --note "..."\`.`,
     `- For native Antigravity subagents, use \`invoke_subagent\` / \`send_message\`. For shell steps or steps routed to another local runtime (\`--runner\`), use \`run_command\`.`,
     `- To reshape the canvas live in Auto mode, call \`flow_edit\` (with \`chat: "${chatId}"\`) or \`node "${rootPosix}/cli/af.mjs" --chat "${chatId}" <command>\`.`,
+    `- When the user says "release it" / "ship it", run \`node "${rootPosix}/cli/af.mjs" release\` (add \`--bump patch\` or \`--commit\` if asked). It gates on install --check + ship --check and never packs or publishes by hand.`,
   ].join('\n')
 }
 
