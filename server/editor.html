@@ -1555,11 +1555,7 @@ const ADVISE_WHENS = [
 const INLINE_HEIGHT = 580
 
 let S = null                       // the latest state the mod pushed
-let flow = { nodes: [], edges: [], everyPrompt: true, squads: [] }
-// On send is default-on (the store enforces it); a stale server snapshot must not
-// make the UI claim otherwise. Only an explicit click in this session wins.
-let onSendOverride = null
-const onSendOn = () => (onSendOverride === null ? true : onSendOverride)
+let flow = { nodes: [], edges: [], everyPrompt: false, squads: [] }
 let selected = null
 let multi = new Set()               // cards picked together (right-drag a box, or Shift+click)
 let suppressMenu = false            // a right-drag selection ended: no context menu for it
@@ -3491,7 +3487,7 @@ let convoDrawnKeys = ''
 const convoOpen = new Set()
 function toggleConvo() { convoOn ? closeConvo() : openConvo() }
 function openConvo() {
-  const chat = S && S.viewing
+  const chat = selChat || (S && S.viewing)
   if (!chat) return
   convoOn = true
   convoAsked = chat
@@ -3718,7 +3714,7 @@ function renderConvo(fresh) {
   el('segFlow').classList.toggle('on', !convoOn)
   el('segMsg').classList.toggle('on', convoOn)
   if (!convoOn) { convoShown = null; return }
-  const chat = S && S.viewing
+  const chat = selChat || (S && S.viewing)
   const s = ((S && S.sessions) || []).find(x => x.id === chat)
   el('cvTitle').textContent = s ? chatName(s) : 'Messages'
   // The canvas moved to another chat: the panel follows it.
@@ -3820,6 +3816,8 @@ async function deleteChat(s) {
   toast(`Deleted "${name}"`)
 }
 let shownChat = null
+// Selection the user actually clicked (the server's iewing can lag behind).
+let selChat = null
 let switchFitRaf = 0
 function renderChats() {
   const v = (S && S.viewing) || ''
@@ -3845,7 +3843,7 @@ function renderChats() {
   const curSess = ((S && S.sessions) || []).find(x => x.id === v)
   const extHost = isExternalSession(v)
   el('task').placeholder = curSess && isAgyChat(v)
-    ? (onSendOn()
+    ? (flow && onSendOn()
         ? 'Type in Antigravity (Every prompt is active) — or queue a mid-turn follow-up here'
         : 'Switch to "Every prompt" to run from Antigravity — or press Enter here')
     : extHost
@@ -3880,6 +3878,7 @@ let lastOpenSession = { id: '', at: 0 }
 function viewChat(s) {
   const id = typeof s === 'string' ? s : s.id
   if (!id) return
+  selChat = id
   if (!S || S.viewing !== id) send({ op: 'view', session: id })
   if (typeof s === 'object' && s && s.offline && !s.isCli) {
     const now = Date.now()
@@ -5052,8 +5051,8 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMode() 
 el('every').addEventListener('click', e => {
   e.stopPropagation()
   openMenuAbove([
-    [(onSendOn() ? '' : '✓ ') + 'On send (Enter here)', () => { onSendOverride = false; send({ op: 'every', on: false }); render() }],
-    [(onSendOn() ? '✓ ' : '') + 'Every prompt you type', () => { onSendOverride = true; send({ op: 'every', on: true }); render() }],
+    [(flow.everyPrompt !== true ? '✓ ' : '') + 'On send (Enter here)', () => send({ op: 'every', on: false })],
+    [(onSendOn() ? '✓ ' : '') + 'Every prompt you type', () => send({ op: 'every', on: true })],
   ], el('every'))
 })
 // ------------------------------------------------------- files for the run
@@ -5173,7 +5172,7 @@ function convoSay() {
   if (!text && !panelTray.count()) return
   const files = panelTray.take()
   if (files === null) return
-  const chat = S && S.viewing
+  const chat = selChat || (S && S.viewing)
   el('cvTask').value = ''
   el('cvTask').style.height = 'auto'
   // agy-inject: a chat message goes to the agent verbatim (no workflow wrapper).
@@ -5182,7 +5181,7 @@ function convoSay() {
     fetch('/api/agy', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-flow-token': token },
-      body: JSON.stringify({ chat, text, workflow: true }),
+      body: JSON.stringify({ chat, text, workflow: false }),
     })
       .then(r => r.json())
       .then(j => { if (!(j && j.ok)) send({ op: 'say', session: chat, text, files, to: cvTo.kind === 'claude' ? {} : { name: cvTo.name, type: cvTo.type || '', agentId: cvTo.agentId || '' } }) })
@@ -5388,17 +5387,15 @@ function isExternalSession(id) {
   const s = ((S && S.sessions) || []).find(x => x.id === id)
   return !!(s && !s.hookControlled && s.model && !/claude|opus|sonnet|haiku|fable/i.test(s.model))
 }
-// Which agent actually owns this chat. Antigravity chats go through the
-// agy-inject bridge; Claude/Codex/… chats must stay on Agent Flow's own runner.
+// Which agent actually owns this chat. Only Antigravity chats go through the
+// agy-inject bridge (/api/agy); Claude/Codex/… chats must never touch /api/agy.
 function isAgyChat(id) {
   if (!id) return false
   const saved = (S && S.savedChats && S.savedChats[id]) || {}
   const live = ((S && S.sessions) || []).find(x => x.id === id) || {}
   const client = saved.client || live.client || ''
-  if (client === 'antigravity') return true
-  if (client) return false
-  if (live.hookControlled === true && live.transcriptPath) return true
-  return !/claude|opus|sonnet|haiku|fable|codex|gpt|gemini-cli/i.test(String(live.model || saved.model || ''))
+  if (client) return client === 'antigravity'
+  return live.hookControlled === true
 }
 function run() {
   const task = el('task').value.trim()
@@ -5406,7 +5403,7 @@ function run() {
   const files = takeFiles()
   if (!files) return
   const t = targets()
-  const targetId = (t[0] && t[0].id) || (S && S.viewing) || ''
+  const targetId = (t[0] && t[0].id) || selChat || (S && S.viewing) || ''
   const sess = ((S && S.sessions) || []).find(x => x.id === targetId)
   const label = sess ? chatName(sess) : 'agent'
   el('task').value = ''
