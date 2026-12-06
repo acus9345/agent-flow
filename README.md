@@ -1,5 +1,6 @@
 # agent-flow
-<img width="1280" height="800" alt="image" src="https://github.com/user-attachments/assets/94bb668c-9fc2-4e93-a9af-c765d79cc8ab" />
+<img width="1280" height="800" alt="image" src="https://github.com/user-attachments/assets/1e0477b7-7eb0-4ab2-b67e-6246bf20ab33" />
+
 
 
 A local node-based workflow editor for multi-agent coding sessions. Works with **Claude Code**, **Antigravity**, **Codex**, **OpenCode**, **dsh**, **Cursor**, and **ZCode** over a shared local server (`127.0.0.1:4747`), a desktop window, a CLI (`cli/af.mjs`), and an MCP server (`server/mcp-server.mjs`).
