@@ -180,6 +180,128 @@ function discoverCodexModels() {
   return out
 }
 
+function discoverDshModels(dshBin) {
+  const out = []
+  const seen = new Set()
+  const add = id => {
+    const v = String(id || '').trim().replace(/^["']|["']$/g, '')
+    if (!v || v.startsWith('{{') || seen.has(v)) return
+    seen.add(v)
+    out.push({ runner: 'dsh', value: v, label: v })
+  }
+  const profilesDir = join(HOME, '.dsh', 'profiles')
+  if (existsSync(profilesDir)) {
+    try {
+      for (const name of readdirSync(profilesDir)) {
+        const dir = join(profilesDir, name)
+        if (!statSync(dir).isDirectory()) continue
+        for (const f of readdirSync(dir)) {
+          if (!/\.(ya?ml|json)$/i.test(f)) continue
+          try {
+            const txt = readFileSync(join(dir, f), 'utf8')
+            for (const m of txt.matchAll(/^\s*model\s*:\s*([^\s,#\r\n"']+)/gm)) add(m[1])
+          } catch {}
+        }
+      }
+    } catch {}
+  }
+  if (!out.length && dshBin) {
+    try {
+      const cfg = execFileSync(dshBin, ['headless', '--dump-config'], { encoding: 'utf8', timeout: 6000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, shell: IS_WIN && /\.(cmd|bat)$/i.test(dshBin) })
+      for (const m of cfg.matchAll(/^\s*model\s*:\s*([^\s,#\r\n"']+)/gm)) add(m[1])
+    } catch {}
+  }
+  if (!out.length) {
+    add('deepseek-flash')
+    add('deepseek-chat')
+    add('deepseek-reasoner')
+  }
+  return out
+}
+
+function discoverZcodeModels() {
+  const out = []
+  const seen = new Set()
+  const add = id => {
+    const v = String(id || '').trim()
+    if (!v || seen.has(v)) return
+    seen.add(v)
+    out.push({ runner: 'zcode', value: v, label: v })
+  }
+  const cfgPath = join(HOME, '.zcode', 'v2', 'provider_config.json')
+  if (existsSync(cfgPath)) {
+    try {
+      const data = JSON.parse(readFileSync(cfgPath, 'utf8'))
+      const rules = data?.config?.providerConfigRules?.providerRules
+      for (const rule of Array.isArray(rules) ? rules : []) {
+        const cfg = rule?.config
+        if (!cfg || typeof cfg !== 'object') continue
+        for (const id of Array.isArray(cfg.modelOrder) ? cfg.modelOrder : []) add(id)
+        for (const id of Array.isArray(cfg.personalModelIds) ? cfg.personalModelIds : []) add(id)
+      }
+    } catch {}
+  }
+  if (!out.length) add('default')
+  return out
+}
+
+function discoverOpencodeModels(opencodeBin) {
+  const out = []
+  const seen = new Set()
+  const add = id => {
+    const v = String(id || '').trim()
+    if (!v || seen.has(v)) return
+    seen.add(v)
+    out.push({ runner: 'opencode', value: v, label: v })
+  }
+  const cfgPath = join(HOME, '.config', 'opencode', 'opencode.json')
+  if (existsSync(cfgPath)) {
+    try {
+      const data = JSON.parse(readFileSync(cfgPath, 'utf8'))
+      if (typeof data?.model === 'string') add(data.model)
+      if (data?.provider && typeof data.provider === 'object') {
+        for (const [prov, pcfg] of Object.entries(data.provider)) {
+          if (pcfg?.models && typeof pcfg.models === 'object') {
+            for (const mid of Object.keys(pcfg.models)) add(mid.includes('/') ? mid : `${prov}/${mid}`)
+          }
+        }
+      }
+    } catch {}
+  }
+  if (!out.length && opencodeBin) {
+    try {
+      const raw = execFileSync(opencodeBin, ['models'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, shell: IS_WIN && /\.(cmd|bat)$/i.test(opencodeBin) })
+      for (const line of raw.split(/\r?\n/)) {
+        const v = line.trim()
+        if (v && !/\s/.test(v) && v.includes('/')) add(v)
+      }
+    } catch {}
+  }
+  return out
+}
+
+function discoverCursorModels(agent) {
+  const out = []
+  const seen = new Set()
+  const add = (id, label = id) => {
+    const v = String(id || '').trim()
+    if (!v || seen.has(v)) return
+    seen.add(v)
+    out.push({ runner: 'cursor', value: v, label })
+  }
+  if (agent?.headless && agent.path) {
+    try {
+      const raw = execFileSync(agent.path, ['--list-models'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, shell: IS_WIN && /\.(cmd|bat)$/i.test(agent.path) })
+      for (const line of raw.split(/\r?\n/)) {
+        const m = line.trim().match(/^([a-z0-9._:/-]+)(?:\s+-\s+(.+))?$/i)
+        if (m?.[1] && !/^(available|models|usage)/i.test(m[1])) add(m[1], (m[2] || m[1]).trim())
+      }
+    } catch {}
+  }
+  if (!out.length) add('auto', 'Auto (Cursor default)')
+  return out
+}
+
 /** Discovers real models available from installed local coding agents on this machine. */
 export function discoverLocalModels({ refresh = false } = {}) {
   const cacheDir = join(HOME, '.agent-flow')
@@ -205,6 +327,10 @@ export function discoverLocalModels({ refresh = false } = {}) {
     )
   }
   if (agents.codex?.installed) out.push(...discoverCodexModels())
+  if (agents.opencode?.installed) out.push(...discoverOpencodeModels(agents.opencode.path))
+  if (agents.dsh?.installed) out.push(...discoverDshModels(agents.dsh.path))
+  if (agents.cursor?.installed) out.push(...discoverCursorModels(agents.cursor))
+  if (agents.zcode?.installed) out.push(...discoverZcodeModels())
   try {
     mkdirSync(cacheDir, { recursive: true })
     writeFileSync(cacheFile, JSON.stringify(out, null, 2), 'utf8')

@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-06
+
+- Discover real local models for all installed agents in `cli/run-local.mjs`: added discovery for **dsh** (`~/.dsh/profiles/*/*.yml` / `dsh headless --dump-config`), **ZCode** (`~/.zcode/v2/provider_config.json`), **OpenCode** (`~/.config/opencode/opencode.json` / `opencode models`), and **Cursor** (`cursor-agent --list-models` or `auto` fallback) alongside Antigravity, Claude, and Codex.
+- Remove the stale `cli/af.mjs` post-command guard that silently flipped `On send` (`everyPrompt: false`) back to `Every prompt`, fix the `editor.html` trigger menu checkmark for fresh flows, and add a regression check in `tests/verify-collab.mjs`.
+
 ## [0.1.5] - 2026-12-06
 
 - Fix multi-agent runtime bugs: `curRun.statuses` reset crash in `hooks/register.tsx` & `server/standalone.mjs`, `VERDICT: FAIL` auto-settling on subagent `turn.complete`, squad-agent removal `node.members` index remapping in `hooks/flow.ts`, process-tree cleanup on timeout in `cli/run-local.mjs`, target chat `cwd` in standalone fallback, and `effort`/`timeoutMs` forwarding in MCP `flow_run_agent`.

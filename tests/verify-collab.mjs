@@ -122,7 +122,9 @@ const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = prompt
     const content = fs.readFileSync(path.join(ROOT, rel), 'utf8')
     assert.ok(!content.includes('agy-inject'), `${rel} must not contain stale agy-inject references`)
   }
-  console.log('PASS 7: static hygiene checks (statuses, VERDICT: FAIL, zero agy-inject leakage)')
+  const afSrc = fs.readFileSync(path.join(ROOT, 'cli', 'af.mjs'), 'utf8')
+  assert.ok(!afSrc.includes('re-asserted On send'), 'cli/af.mjs must never silently flip everyPrompt back to true')
+  console.log('PASS 7: static hygiene checks (statuses, VERDICT: FAIL, zero agy-inject leakage, no everyPrompt hijack)')
 }
 
 // 8. Syntax checks for all MJS files & editor.html inline JS
