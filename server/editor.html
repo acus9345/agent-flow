@@ -412,35 +412,28 @@
     transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
   }
   .chat .cn { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .chat.offline .cn { opacity: 0.72; }
+  .chat.offline .cn { opacity: 0.84; }
   .chat.offline:hover .cn,
   .chat.offline.sel .cn { opacity: 1; }
   .chat:hover { background: var(--hover); color: var(--text); }
+  .chat:focus-visible { outline: 2px solid var(--claude); outline-offset: -2px; }
   .chat.sel {
     background: var(--sel-row);
     border-color: #4c4c4c;
     color: #f4f3ef;
   }
   .chat-acts {
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
+    flex: none;
     display: flex;
     align-items: center;
-    padding: 0 4px 0 24px;
-    background: linear-gradient(to right, transparent, var(--hover) 38%);
-    opacity: 0;
-    pointer-events: none;
+    margin-inline-end: -4px;
+    opacity: 0.72;
     transition: opacity var(--dur-fast) ease;
   }
-  .chat.sel .chat-acts {
-    background: linear-gradient(to right, transparent, var(--sel-row) 38%);
-  }
   .chat:hover .chat-acts,
-  .chat:focus-within .chat-acts {
+  .chat:focus-within .chat-acts,
+  .chat.sel .chat-acts {
     opacity: 1;
-    pointer-events: auto;
   }
   .chat-del {
     width: 26px;
@@ -458,6 +451,10 @@
     color: var(--error);
   }
   .chat-del svg { width: 14px; height: 14px; }
+  @media (pointer: coarse) {
+    .chat { height: 44px; padding-inline-end: 2px; }
+    .chat-del { width: 44px; height: 44px; }
+  }
 
   /* Saved Blocks List */
   #libList { padding: 0 8px 4px; display: flex; flex-direction: column; gap: 2px; }
@@ -914,6 +911,7 @@
     line-height: 1.48;
     color: var(--text);
     overflow-y: auto;
+    overscroll-behavior: contain;
   }
   #task:focus { border: 0; outline: none; }
   #task::placeholder { color: #9e9c96; }
@@ -1156,7 +1154,7 @@
 
   #cvBox { flex: none; padding: 8px 14px 12px; background: var(--bg); }
   #cvBox .cx-box { max-width: 760px; margin: 0 auto; padding: 8px 8px 6px 12px; border-radius: 12px; }
-  #cvTask { display: block; width: 100%; min-height: 22px; max-height: 150px; resize: none; border: 0; outline: none; background: transparent; padding: 2px 6px 6px 0; font: 14px/1.48 var(--font-sans); color: var(--text); overflow-y: auto; }
+  #cvTask { display: block; width: 100%; min-height: 22px; max-height: 150px; resize: none; border: 0; outline: none; background: transparent; padding: 2px 6px 6px 0; font: 14px/1.48 var(--font-sans); color: var(--text); overflow-y: auto; overscroll-behavior: contain; }
   #cvTask::placeholder { color: #9e9c96; }
   #cvTo { gap: 6px; color: var(--text); }
   #cvTo .cv-av { width: 18px; height: 18px; font-size: 8.5px; }
