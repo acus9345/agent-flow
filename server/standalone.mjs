@@ -125,6 +125,17 @@ function defaultChat() {
   return 'local'
 }
 
+/** The chat the window is on. Re-read from the store when memory has none, so a
+ *  server restart does not leave the dock on an empty canvas. */
+function syncViewing() {
+  if (viewing && viewing !== 'local') return viewing
+  store = readStore()
+  const stored = typeof store.viewing === 'string' ? store.viewing : ''
+  if (stored) viewing = stored
+  else if (!viewing) viewing = defaultChat()
+  return viewing
+}
+
 let viewing = defaultChat()
 let appliedRev = 0
 let skills = discoverSkills()
@@ -575,6 +586,7 @@ function broadcast() {
 }
 
 async function handleOp(raw, rev) {
+  syncViewing()
   appliedRev = Math.max(appliedRev, Number(rev) || 0)
   if (!raw || typeof raw !== 'object') return
   if (raw.op === 'reset-run') {
@@ -829,6 +841,7 @@ const server = createServer((req, res) => {
     return
   }
   if (u.pathname === '/api/state') {
+    syncViewing()
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(JSON.stringify(buildState()))
     return

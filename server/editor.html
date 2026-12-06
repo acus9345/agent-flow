@@ -5010,7 +5010,7 @@ function convoSay() {
     fetch('/api/agy', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-flow-token': token },
-      body: JSON.stringify({ chat, text, workflow: false }),
+      body: JSON.stringify({ chat, text, workflow: true }),
     })
       .then(r => r.json())
       .then(j => { if (!(j && j.ok)) send({ op: 'say', session: chat, text, files, to: cvTo.kind === 'claude' ? {} : { name: cvTo.name, type: cvTo.type || '', agentId: cvTo.agentId || '' } }) })
@@ -5233,7 +5233,7 @@ function run() {
     fetch('/api/agy', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-flow-token': token },
-      body: JSON.stringify({ chat: targetId, text: task }),
+      body: JSON.stringify({ chat: targetId, text: task, workflow: true }),
     })
       .then(r => r.json())
       .then(j => {

@@ -201,7 +201,7 @@ export const SQUAD_TEMPLATES: readonly { id: string; label: string; make: () => 
 
 export function defaultFlow(): Flow {
   return {
-    everyPrompt: false,
+    everyPrompt: true,
     squads: [exampleSquad(), coreTeam()],
     checkpoint: false,
     nodes: [
@@ -567,7 +567,7 @@ export function normalizeFlow(stored: unknown): Flow {
   return {
     nodes,
     edges: cleanEdges(nodes, edges),
-    everyPrompt: bool(stored.everyPrompt, false),
+    everyPrompt: bool(stored.everyPrompt, true),
     squads,
     checkpoint: bool(stored.checkpoint, false),
     ...(bool(stored.auto, false) ? { auto: true } : {}),
