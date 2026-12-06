@@ -3817,7 +3817,7 @@ async function deleteChat(s) {
 }
 let shownChat = null
 // Selection the user actually clicked (the server's iewing can lag behind).
-let selChat = null
+let selChat = (() => { try { return localStorage.getItem('agy-sel') || null } catch { return null } })()
 let switchFitRaf = 0
 function renderChats() {
   const v = (S && S.viewing) || ''
@@ -3879,6 +3879,7 @@ function viewChat(s) {
   const id = typeof s === 'string' ? s : s.id
   if (!id) return
   selChat = id
+  try { localStorage.setItem('agy-sel', id) } catch {}
   if (!S || S.viewing !== id) send({ op: 'view', session: id })
   if (typeof s === 'object' && s && s.offline && !s.isCli) {
     const now = Date.now()
