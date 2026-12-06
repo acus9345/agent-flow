@@ -470,7 +470,10 @@ async function main() {
       const set = fieldsFrom(flow, opt)
       if (kind === 'subagent' && set.runner === undefined) {
         const sess = (state?.sessions || []).find(s => s.id === chat) || state?.savedChats?.[chat]
-        if (sess?.hookControlled || sess?.client === 'antigravity') set.runner = 'antigravity'
+        if (sess?.hookControlled || sess?.client === 'antigravity') {
+          set.runner = 'antigravity'
+          if (set.model && ['opus', 'sonnet', 'haiku', 'fable'].includes(set.model)) set.model = 'inherit'
+        }
       }
       const at = placeFor(flow, after)
       const squad = kind === 'squad' ? (set.squad ?? flow.squads[0]?.id ?? '') : ''
@@ -495,6 +498,12 @@ async function main() {
       const n = stepOf(flow, rest[0])
       const set = fieldsFrom(flow, opt, rest.slice(1))
       if (!Object.keys(set).length) fail('set what? e.g. --task "..." or --prompt "..." or model=opus')
+      if (set.runner && set.runner !== 'claude' && set.model === undefined) {
+        const curModel = n.model || 'inherit'
+        if (['opus', 'sonnet', 'haiku', 'fable'].includes(curModel) || (curModel.includes(':') && !curModel.startsWith(`${set.runner}:`))) {
+          set.model = 'inherit'
+        }
+      }
       await sendOp({ op: 'patch', id: n.id, set })
       return console.log(`Changed [${n.id}]: ${Object.keys(set).join(', ')}.`)
     }

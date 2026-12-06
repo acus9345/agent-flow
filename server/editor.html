@@ -5569,7 +5569,10 @@ nodesEl.addEventListener('change', async e => {
     const prev = curNode.runner || 'claude'
     const next = e.target.value || 'claude'
     if (!(await confirmRuntimeSwitch(prev, next, curNode.title))) { e.target.value = prev; return }
-    patch(id, { runner: next === 'claude' ? null : next })
+    const claudeOnly = new Set(['opus', 'sonnet', 'haiku', 'fable'])
+    const curModel = curNode.model || 'inherit'
+    const resetModel = next !== 'claude' && (claudeOnly.has(curModel) || (curModel.includes(':') && !curModel.startsWith(next + ':')))
+    patch(id, { runner: next === 'claude' ? null : next, ...(resetModel ? { model: 'inherit' } : {}) })
   }
   else if (f === 'model' && curNode) {
     const prevRunner = curNode.runner || 'claude'
