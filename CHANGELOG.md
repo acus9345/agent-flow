@@ -5,6 +5,7 @@
 ## [0.1.4] - 2026-12-05
 
 - Keep **Workflow** as the default mode and **On send** as the default trigger across new chats and reloads.
+- Fix UI engineering invariants: raise offline chat label contrast to WCAG AA (`4.91:1`), keep sidebar delete controls persistently visible with `44px` coarse-pointer hit targets, prevent `.chat` focus-ring clipping, and add `overscroll-behavior: contain` to prompt textareas.
 - Update README documentation for v0.1.3+ features.
 
 ## [0.1.3] - 2026-12-05
