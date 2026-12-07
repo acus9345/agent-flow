@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.1.14] - 2026-12-07
+
+- Settings pages drop their intro paragraphs and helper lines; Discover cards show a title and one short line (`server/editor.html`, `cli/discover-skills.json`). A session running this version takes over the editor from sessions running older code, so the new skill lists, Discover and templates show up (`hooks/register.tsx`).
+
+- Workflow templates: whole charts for a kind of task. Six are built in (Small change, Bug fix, Feature, UI change, Research, Release), and any chart can be saved as one with a note on the tasks it fits. Auto mode now starts by loading the template that fits the task, then adapts it, and saves a new one when it builds a workflow no template covers. Loading a template replaces only the steps and wires; squads and settings stay, and Undo brings the old chart back. They are in the sidebar under **Templates** (**+** saves the chart), the CLI (`templates`, `template use | save | set | rm`) and the MCP server's `flow_edit` (`hooks/flow.ts`, `hooks/prompts.ts`, `cli/af.mjs`, `server/editor.html`, `server/mcp-server.mjs`, `server/standalone.mjs`, `hooks/register.tsx`, `cli/GUIDE.md`).
+
+- Any skill for any team member: Preloaded Skills lists the installed skills of every local agent (Antigravity, Claude, Codex, OpenCode, dsh, Cursor, ZCode and the shared `~/.agents/skills`), and an agent's skill picker offers skills from other agents too. A skill the agent doesn't load natively goes into its prompt as a file to read before it starts (`hooks/register.tsx`, `server/editor.html`).
+- **Import .skill…** (in Preloaded Skills and in each agent's picker) installs a `.skill` or `.zip` file, a `SKILL.md`, or a skill folder into `~/.agents/skills`, asking before it replaces a skill of the same name (`cli/import-skill.mjs`, `hooks/register.tsx`, `server/editor.html`).
+- Settings → **Discover** lists recommended skills (`cli/discover-skills.json`), each with **Install for every agent** and **Add to…** a squad member or subagent step (`hooks/register.tsx`, `server/editor.html`).
+
 ## [0.1.13] - 2026-12-07
 
 - Auto mode and `cli/GUIDE.md` size teams by the findings of "Towards a Science of Scaling Agent Systems" (Kim et al., arXiv 2512.08296): start from one agent; keep sequential work, tool-heavy steps and tasks one strong agent already handles with a single agent; use 2–4 parallel agents only for independent parts (separate sources, files or questions); and always have a lead, a `shell` step or a read-only reviewer check parallel results. The guide's topology table now separates sequential features from features that split into disjoint parts, and adds research across many sources (`cli/GUIDE.md`, `hooks/prompts.ts`).

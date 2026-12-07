@@ -117,6 +117,9 @@ export type FlowBlock = { id: string; title: string; nodes: string[] }
 /** A block saved to the sidebar: copies of its cards and the wires between them, placed anew. */
 export type SavedBlock = { id: string; title: string; nodes: FlowNode[]; edges: FlowEdge[] }
 
+/** A whole workflow to start a task from: its steps, wires and blocks, and the kind of task it fits. */
+export type FlowTemplate = { id: string; title: string; use: string; nodes: FlowNode[]; edges: FlowEdge[]; blocks?: FlowBlock[]; builtIn?: boolean }
+
 /** What a loop does once it has gone back `max` times. */
 export type LoopLimit = 'continue' | 'stop' | 'ask' | 'draft-pr'
 
@@ -180,6 +183,8 @@ export type Flow = {
   blocks?: FlowBlock[]
   /** Blocks saved to the sidebar to place again. */
   library?: SavedBlock[]
+  /** Whole workflows the person (or Auto mode) saved to start tasks from; the built-in ones are not stored. */
+  templates?: FlowTemplate[]
 }
 
 export type FlowRun = {

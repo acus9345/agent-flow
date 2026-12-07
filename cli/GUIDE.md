@@ -171,6 +171,20 @@ library rename build-verify "Standard build"
 library rm standard-build
 ```
 
+## Templates (whole workflows)
+
+A template is a whole chart (steps, wires and blocks) for a kind of task. Loading one replaces the chart's steps and wires; squads and settings stay, and the editor's Undo brings the old chart back. In Auto mode, start from the template that fits the task, then adapt each step's task:
+
+```
+templates                                   # list them, with the kind of task each fits
+template use bug-fix                        # built in: small-change, bug-fix, feature, ui-change, research, release
+template save "Docs pass" --use "README, docs or changelog work with a copy review"
+template set docs-pass --use "..."          # or --title "..."
+template rm docs-pass
+```
+
+Saving with the name of an existing saved template replaces it. Built-in templates can't be changed or removed; save a copy under a new name instead.
+
 ## Reporting live progress & running local agents
 
 ```

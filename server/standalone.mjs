@@ -31,6 +31,7 @@ const {
   reportsOf,
   RUNNERS,
   SQUAD_TEMPLATES,
+  templateList,
   stepNumbers,
   teamOf,
   WHEN_PRESETS,
@@ -328,7 +329,7 @@ const redoStack = []
 const clients = new Set()
 
 function ownPart(f) {
-  const { squads: _s, memory: _m, tailorHandoff: _t, extraModels: _x, library: _l, ...own } = f
+  const { squads: _s, memory: _m, tailorHandoff: _t, extraModels: _x, library: _l, templates: _tp, ...own } = f
   return own
 }
 function sharedPart(f) {
@@ -338,6 +339,7 @@ function sharedPart(f) {
     ...(f.tailorHandoff === false ? { tailorHandoff: false } : {}),
     ...(f.extraModels?.length ? { extraModels: f.extraModels } : {}),
     library: f.library,
+    templates: f.templates,
   }
 }
 
@@ -346,7 +348,7 @@ function loadFlow(chatId) {
   const own = store[`flow:${chatId}`]
   const shared = store.flow && typeof store.flow === 'object' ? store.flow : {}
   const base = own && typeof own === 'object' ? own : { nodes: [], edges: [] }
-  return normalizeFlow({ ...base, squads: shared.squads, memory: shared.memory, tailorHandoff: shared.tailorHandoff, extraModels: shared.extraModels, library: shared.library })
+  return normalizeFlow({ ...base, squads: shared.squads, memory: shared.memory, tailorHandoff: shared.tailorHandoff, extraModels: shared.extraModels, library: shared.library, templates: shared.templates })
 }
 
 function saveFlow(chatId, nextFlow) {
@@ -639,6 +641,7 @@ function buildState() {
     runners: RUNNERS,
     payloads: PAYLOADS,
     squadTemplates: SQUAD_TEMPLATES.map(t => ({ id: t.id, label: t.label })),
+    templates: templateList(flow),
     files: [],
     skills,
     efforts: EFFORTS,

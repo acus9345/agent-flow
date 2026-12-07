@@ -27,6 +27,7 @@ import {
   markStep,
   PAYLOADS,
   SQUAD_TEMPLATES,
+  templateList,
   MODELS,
   nodeFields,
   nodeTags,
@@ -106,7 +107,7 @@ const CHECK_IN_MS = 1_500
 // Raise it whenever the server or the ops change: a session running newer code
 // takes the editor over from one that runs older code (only the session that
 // edits the mod reloads it; the others keep the code they started with).
-const HOST_VERSION = 19
+const HOST_VERSION = 20
 let isTakingOver = false
 let link: { port: number; token: string } | undefined
 let sessionId = ''
@@ -275,10 +276,11 @@ function sharedPart(f: Flow) {
     ...(f.tailorHandoff === false ? { tailorHandoff: false } : {}),
     ...(f.extraModels?.length ? { extraModels: f.extraModels } : {}),
     ...(f.library !== undefined ? { library: f.library } : {}),
+    ...(f.templates !== undefined ? { templates: f.templates } : {}),
   }
 }
 function ownPart(f: Flow) {
-  const { squads: _squads, memory: _memory, tailorHandoff: _tailor, extraModels: _extra, library: _library, ...own } = f
+  const { squads: _squads, memory: _memory, tailorHandoff: _tailor, extraModels: _extra, library: _library, templates: _templates, ...own } = f
   return own
 }
 
@@ -294,7 +296,7 @@ async function loadFlowOf($: $, id: string): Promise<Flow> {
     base = sh
     await Promise.all([$.store.set(STORE_SPLIT, true), $.store.set(`flow:${id}`, ownPart(normalizeFlow(sh)))]).catch(() => undefined)
   }
-  return normalizeFlow({ ...base, squads: sh.squads, memory: sh.memory, tailorHandoff: sh.tailorHandoff, extraModels: sh.extraModels, library: sh.library })
+  return normalizeFlow({ ...base, squads: sh.squads, memory: sh.memory, tailorHandoff: sh.tailorHandoff, extraModels: sh.extraModels, library: sh.library, templates: sh.templates })
 }
 
 // The chat whose workflow the editor shows ('' for this one), the workflows of other
@@ -597,8 +599,123 @@ function fallbackPrompt(n: FlowNode): string {
   return `You are a subagent in a multi-step coding workflow. Your job: ${job}\n\nReport back what you found or did, briefly and concretely. When you judged something, end with exactly one line: VERDICT: PASS or VERDICT: FAIL.`
 }
 
-type SkillInfo = { name: string; source: string; pluginName?: string; tokens?: number }
+type SkillInfo = { name: string; source: string; pluginName?: string; tokens?: number; runner?: string; path?: string }
+/** This session's Claude skills: the ones a Claude agent preloads. */
 let availableSkills: SkillInfo[] = []
+/** The other local agents' installed skills, listed in Settings (never preloaded into Claude agents). */
+let otherSkills: SkillInfo[] = []
+
+/** Other agents' skill folders, as the standalone server scans them: [folder under home, runner, source, holds plugins]. */
+const OTHER_SKILL_DIRS: [string, string, string, boolean][] = [
+  ['.gemini/config/skills', 'antigravity', 'user', false],
+  ['.gemini/config/plugins', 'antigravity', 'plugin', true],
+  ['.gemini/antigravity/builtin/skills', 'antigravity', 'bundled', false],
+  ['.codex/skills', 'codex', 'user', false],
+  ['.config/opencode/skills', 'opencode', 'user', false],
+  ['.dsh/skills', 'dsh', 'user', false],
+  ['.cursor/skills', 'cursor', 'user', false],
+  ['.cursor/skills-cursor', 'cursor', 'bundled', false],
+  ['.zcode/skills', 'zcode', 'user', false],
+  ['.agents/skills', 'shared', 'shared', false],
+]
+
+/** A skill the Settings → Discover tab offers (cli/discover-skills.json), with where it was found. */
+type DiscoverSkill = { name: string; title: string; why: string; for: string; found: boolean; installed: boolean }
+let discoverSkills: DiscoverSkill[] = []
+/** Each Discover skill's folder on this computer, by name; kept here, never sent to the page. */
+const discoverSource = new Map<string, string>()
+/** The last skill import or install, for the page to report (and to offer replacing). */
+let skillImport: { at: number; ok: boolean; name: string; exists: boolean; error: string; from: string } | undefined
+
+/** A home-relative folder with `*` segments, expanded to the existing folders it matches. */
+async function expandDir($: $, home: string, rel: string): Promise<string[]> {
+  let found = [home]
+  for (const part of rel.split('/')) {
+    const next: string[] = []
+    for (const base of found) {
+      if (part !== '*') next.push(`${base}/${part}`)
+      else for (const e of await $.fs.list(base).catch(() => [])) if (e.kind === 'dir') next.push(`${base}/${e.name}`)
+    }
+    found = next
+  }
+  return found
+}
+
+/** Reads the Discover list and finds each skill's folder and whether it is in the shared folder. */
+async function loadDiscover($: $, home: string): Promise<void> {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(String(await $.fs.read(`${$.plugin.root.split('\\').join('/')}/cli/discover-skills.json`)))
+  } catch {
+    return
+  }
+  const list = isRecord(parsed) && Array.isArray(parsed.skills) ? parsed.skills : []
+  const out: DiscoverSkill[] = []
+  for (const raw of list) {
+    if (!isRecord(raw)) continue
+    const name = str(raw.name, 64)
+    if (name === '') continue
+    let source = ''
+    for (const rel of Array.isArray(raw.sources) ? raw.sources.map(s => str(s, 300)) : []) {
+      for (const dir of (await expandDir($, home, rel)).reverse()) {
+        if (await $.fs.exists(`${dir}/SKILL.md`).catch(() => false)) { source = dir; break }
+      }
+      if (source !== '') break
+    }
+    if (source !== '') discoverSource.set(name, source)
+    out.push({
+      name,
+      title: str(raw.title, 80) || name,
+      why: str(raw.why, 300),
+      for: str(raw.for, 120),
+      found: source !== '',
+      installed: await $.fs.exists(`${home}/.agents/skills/${name}/SKILL.md`).catch(() => false),
+    })
+  }
+  discoverSkills = out
+}
+
+/** Runs cli/import-skill.mjs on a .skill file, SKILL.md or skill folder, installing it into ~/.agents/skills. */
+async function importSkill($: $, from: string, replace: boolean): Promise<void> {
+  const script = `${$.plugin.root.split('\\').join('/')}/cli/import-skill.mjs`
+  const res = await $.process.run(['node', script, from, ...(replace ? ['--replace'] : [])], { timeoutMs: 60_000 }).catch(err => ({ exitCode: 1, stdout: '', stderr: errorText(err) }))
+  let answer: Record<string, unknown> = {}
+  try {
+    const parsed: unknown = JSON.parse(String(res.stdout).trim().split('\n').pop() ?? '')
+    if (isRecord(parsed)) answer = parsed
+  } catch {
+    answer = { ok: false, error: String(res.stderr || res.stdout || 'The import did not answer.').trim().slice(0, 300) }
+  }
+  skillImport = {
+    at: Date.now(),
+    ok: answer.ok === true,
+    name: str(answer.name, 64),
+    exists: answer.exists === true,
+    error: str(answer.error, 300),
+    from,
+  }
+  if (skillImport.ok) await loadSkills($)
+}
+
+/** Finds every other local agent's installed skills (a SKILL.md in a folder of its own). */
+async function loadOtherSkills($: $, home: string): Promise<void> {
+  const found: SkillInfo[] = []
+  const seen = new Set<string>()
+  const addFrom = async (dir: string, runner: string, source: string, pluginName = '') => {
+    for (const ent of await $.fs.list(dir).catch(() => [])) {
+      if (ent.kind !== 'dir' || ent.name.startsWith('.') || seen.has(`${runner}:${ent.name}`)) continue
+      if (!(await $.fs.exists(`${dir}/${ent.name}/SKILL.md`).catch(() => false))) continue
+      seen.add(`${runner}:${ent.name}`)
+      found.push({ name: ent.name, runner, source, path: `${dir}/${ent.name}/SKILL.md`, ...(pluginName !== '' ? { pluginName } : {}) })
+    }
+  }
+  for (const [rel, runner, source, holdsPlugins] of OTHER_SKILL_DIRS) {
+    const dir = `${home}/${rel}`
+    if (!holdsPlugins) await addFrom(dir, runner, source)
+    else for (const p of await $.fs.list(dir).catch(() => [])) if (p.kind === 'dir' && !p.name.startsWith('.')) await addFrom(`${dir}/${p.name}/skills`, runner, source, p.name)
+  }
+  otherSkills = found.sort((a, b) => (a.runner ?? '').localeCompare(b.runner ?? '') || a.name.localeCompare(b.name))
+}
 let skillsLoaded = false
 
 /** Discovers the session's installed Claude skills (from context breakdown, plus .claude/skills fallback). */
@@ -631,14 +748,34 @@ async function loadSkills($: $): Promise<SkillInfo[]> {
   const home = (await $.env.get('USERPROFILE').catch(() => undefined)) || (await $.env.get('HOME').catch(() => undefined)) || ''
   if (home !== '') await scanDir(`${home.replace(/\\/g, '/')}/.claude/skills`, 'userSettings')
   availableSkills = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name))
+  if (home !== '') await loadOtherSkills($, home.replace(/\\/g, '/')).catch(() => undefined)
+  if (home !== '') await loadDiscover($, home.replace(/\\/g, '/')).catch(() => undefined)
   return availableSkills
 }
 
 /** Which skills to preload into an agent's AgentSpec, or undefined when off / empty. */
 function skillsFor(a: { model: string; preloadSkills?: boolean; skills?: string[] }): string[] | undefined {
   if (!preloadSkillsOn(a)) return undefined
-  if (Array.isArray(a.skills)) return a.skills.length > 0 ? a.skills : undefined
+  if (Array.isArray(a.skills)) {
+    // Only Claude's own skills preload by name; another agent's skill goes in the prompt (skillNote).
+    const native = a.skills.filter(n => availableSkills.some(s => s.name === n))
+    return native.length > 0 ? native : undefined
+  }
   return availableSkills.length > 0 ? availableSkills.map(s => s.name) : undefined
+}
+
+/**
+ * Skills picked for an agent that Claude cannot preload (another agent's, or one imported
+ * into the shared folder): the agent is told to read each one's SKILL.md before it starts.
+ */
+function skillNote(a: { model: string; preloadSkills?: boolean; skills?: string[] }): string {
+  if (!preloadSkillsOn(a) || !Array.isArray(a.skills)) return ''
+  const extra = a.skills
+    .filter(n => !availableSkills.some(s => s.name === n))
+    .map(n => otherSkills.find(s => s.name === n && s.path !== undefined))
+    .filter((s): s is SkillInfo => s !== undefined)
+  if (extra.length === 0) return ''
+  return `\n\nSkills: before you start, read each of these skill files with the Read tool and follow it where it applies to your work:\n${extra.map(s => `- ${s.name}: ${s.path}`).join('\n')}`
 }
 
 /** The agent types a step needs: a subagent step's own, or one per discussion/advisor/report participant. */
@@ -650,7 +787,7 @@ function specsOf(n: FlowNode, flow?: Flow) {
       {
         name: n.id,
         description: `Step "${n.title}" of the person's agent-flow workflow${task === '' ? '' : `: ${task}`}`.slice(0, 1000),
-        prompt: n.prompt.trim() || fallbackPrompt(n),
+        prompt: (n.prompt.trim() || fallbackPrompt(n)) + skillNote(n),
         model: n.model,
         ...(n.effort !== '' ? { effort: n.effort } : {}),
         ...(n.readOnly ? { disallowedTools: ['Edit', 'Write', 'NotebookEdit'] } : {}),
@@ -672,7 +809,7 @@ function specsOf(n: FlowNode, flow?: Flow) {
           ? `"${p.name}", a report recipient on "${n.title}" of the person's agent-flow workflow: receives what connected steps' agents did`
           : `"${p.name}" in the "${n.title}" discussion of the person's agent-flow workflow`
         ).slice(0, 1000),
-        prompt: participantPrompt(n, i),
+        prompt: participantPrompt(n, i) + skillNote(home ?? p),
         model: p.model,
         ...(p.effort !== '' ? { effort: p.effort } : {}),
         disallowedTools: ['Edit', 'Write', 'NotebookEdit'],
@@ -691,7 +828,7 @@ function squadSpecs(flow: Flow) {
       return {
         name: squadAgentName(q, i),
         description: `"${a.name}"${i === q.leader ? ', the lead,' : ''} in the "${q.name}" squad of the person's agent-flow workflow: ${a.role.trim() || 'no role given'}`.slice(0, 1000),
-        prompt: squadAgentPrompt(q, i),
+        prompt: squadAgentPrompt(q, i) + skillNote(a),
         model: a.model,
         ...(a.effort !== '' ? { effort: a.effort } : {}),
         ...(a.readOnly ? { disallowedTools: ['Edit', 'Write', 'NotebookEdit'] } : {}),
@@ -803,8 +940,14 @@ async function editorState($: $) {
     runners: RUNNERS,
     payloads: PAYLOADS,
     squadTemplates: SQUAD_TEMPLATES.map(t => ({ id: t.id, label: t.label })),
+    templates: templateList(flow),
     files: workflowFiles,
-    skills: availableSkills,
+    // Claude's own skills, then every other local agent's, each tagged with its runner.
+    skills: [...availableSkills.map(s => ({ ...s, runner: 'claude' })), ...otherSkills],
+    discover: discoverSkills,
+    skillImport: skillImport === undefined
+      ? null
+      : { at: skillImport.at, ok: skillImport.ok, name: skillImport.name, exists: skillImport.exists, error: skillImport.error },
     efforts: EFFORTS,
     whens: WHEN_PRESETS,
     limits: LIMITS,
@@ -1172,6 +1315,23 @@ async function onEditorOp($: $, raw: Record<string, unknown>, rev: number): Prom
   }
   if (raw.op === 'progress') {
     await onProgress($, raw)
+    return
+  }
+  if (raw.op === 'import-skill' || raw.op === 'install-skill') {
+    // A file the page uploaded (only from its upload folder), the last import again, or a Discover skill by name.
+    const replace = raw.replace === true
+    let from = ''
+    if (raw.op === 'install-skill') from = discoverSource.get(str(raw.name, 64)) ?? ''
+    else if (raw.again === true && skillImport !== undefined) from = skillImport.from
+    else {
+      const path = str(raw.path, 500).replace(/\\/g, '/')
+      if (/\/agent-flow-files\/[^/]+$/.test(path) && !path.includes('..')) from = path
+    }
+    if (from === '') {
+      skillImport = { at: Date.now(), ok: false, name: '', exists: false, error: 'That skill could not be found on this computer.', from: '' }
+    } else await importSkill($, from, replace)
+    await syncAgents($, await read($, flowAtom))
+    void pushState($)
     return
   }
   if (raw.op === 'refresh-skills') {

@@ -12,7 +12,7 @@ import { spawn, spawnSync } from 'node:child_process'
 // The mod's own workflow code, read as TypeScript (Node 22.6+ strips the types); its
 // note about the module type is noise for whoever runs this.
 process.removeAllListeners('warning')
-const { normalizeFlow, ordered, preloadSkillsOn, runnerOf, stepNumbers, teamOf } = await import('../hooks/flow.ts')
+const { normalizeFlow, ordered, preloadSkillsOn, runnerOf, stepNumbers, teamOf, templateList } = await import('../hooks/flow.ts')
 const { detectLocalAgents, discoverLocalModels, runLocalAgent } = await import('./run-local.mjs')
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -100,7 +100,7 @@ function flowOf(store, chatId) {
   const own = store[`flow:${chatId}`]
   const shared = store.flow && typeof store.flow === 'object' ? store.flow : {}
   const base = own && typeof own === 'object' ? own : { nodes: [], edges: [] }
-  return normalizeFlow({ ...base, squads: shared.squads, memory: shared.memory, tailorHandoff: shared.tailorHandoff, extraModels: shared.extraModels, library: shared.library })
+  return normalizeFlow({ ...base, squads: shared.squads, memory: shared.memory, tailorHandoff: shared.tailorHandoff, extraModels: shared.extraModels, library: shared.library, templates: shared.templates })
 }
 
 // ----------------------------------------------------------------- sending ops
@@ -376,6 +376,8 @@ function showText(flow, state) {
     lines.push('Saved blocks:')
     for (const b of flow.library) lines.push(`  [${b.id}] "${b.title}" (${b.nodes.length} cards)`)
   }
+  lines.push('Templates (whole workflows; template use <id> loads one):')
+  for (const t of templateList(flow)) lines.push(`  [${t.id}] "${t.title}" (${t.steps} steps${t.builtIn ? ', built-in' : ''}): ${t.use || 'no description'}`)
   return lines.join('\n')
 }
 
@@ -410,6 +412,12 @@ const HELP = `agent-flow CLI. Usage: node af.mjs [--chat <chat id>] <command>
   block list | block merge <step1> <step2> [...] [--title <name>] | block rename <block> <name> | block ungroup <block>
   block join <block> <step1> [...] | block leave <block> <step1> [...] | block save <block>
   library list | library insert <saved-block> | library rename <saved-block> <name> | library rm <saved-block>
+  templates                           list whole-workflow templates and the tasks each fits
+  template use <template>             replace the chart's steps and wires with a template (squads and settings stay)
+  template save <name> [--use <the tasks it fits>]
+                                      save the current chart as a template (same name replaces it)
+  template set <template> [--title <name>] [--use <text>] | template rm <template>
+                                      edit or delete a saved template (built-in ones can't change)
   settings [--memory-team on|off] [--memory-subagents on|off] [--tailor-handoff on|off] [--checkpoint on|off] [--every-prompt on|off] [--extra-models r:m,...|none] [--disabled-models r:m,...|none]
                                       update workflow & global Agent Flow settings
   step [<step>] <running|done|failed|skipped> [--note <text>]
@@ -852,6 +860,50 @@ async function main() {
         return console.log(`Removed saved block "${b.title}" [${b.id}].`)
       }
       return fail('library list | insert | rename | rm')
+    }
+
+    case 'templates':
+    case 'template': {
+      const [sub0, ...args] = cmd === 'templates' ? ['list'] : rest
+      const sub = sub0 || 'list'
+      const list = templateList(flow)
+      const findT = ref => {
+        const q = String(ref || '').trim().toLowerCase()
+        const t = list.find(x => x.id.toLowerCase() === q || x.title.toLowerCase() === q)
+        return t || fail(`no template "${ref}". Existing: ${list.map(x => x.id).join(', ')}`)
+      }
+      if (sub === 'list') {
+        for (const t of list) console.log(`[${t.id}] "${t.title}" (${t.steps} steps${t.builtIn ? ', built-in' : ''}): ${t.use || 'no description'}`)
+        return
+      }
+      if (sub === 'use' || sub === 'apply' || sub === 'load') {
+        const t = findT(args[0])
+        await sendOp({ op: 'template', action: 'apply', id: t.id })
+        return console.log(`Loaded template "${t.title}" (${t.steps} steps). Run show, then adapt each step's task to this task.`)
+      }
+      if (sub === 'save') {
+        const title = (typeof opt.title === 'string' ? opt.title : args.join(' ')).trim()
+        if (!title) fail('template save <name> [--use <the tasks it fits>]')
+        if (!flow.nodes.length) fail('the chart is empty: nothing to save')
+        await sendOp({ op: 'template', action: 'save', title, use: typeof opt.use === 'string' ? opt.use : '' })
+        return console.log(`Saved the chart as template "${title}".`)
+      }
+      if (sub === 'set' || sub === 'rename') {
+        const t = findT(args[0])
+        if (t.builtIn) fail(`"${t.title}" is built in: save a copy with template save <name> instead`)
+        const title = typeof opt.title === 'string' ? opt.title : sub === 'rename' ? args.slice(1).join(' ') : ''
+        const use = typeof opt.use === 'string' ? opt.use : ''
+        if (!title.trim() && !use.trim()) fail('template set <template> [--title <name>] [--use <text>]')
+        await sendOp({ op: 'template', action: 'rename', id: t.id, title: title.trim(), use: use.trim() })
+        return console.log(`Updated template [${t.id}].`)
+      }
+      if (sub === 'rm' || sub === 'remove') {
+        const t = findT(args[0])
+        if (t.builtIn) fail(`"${t.title}" is built in and can't be removed`)
+        await sendOp({ op: 'template', action: 'remove', id: t.id })
+        return console.log(`Removed template "${t.title}".`)
+      }
+      return fail('templates | template use | save | set | rm')
     }
 
     case 'arrange':

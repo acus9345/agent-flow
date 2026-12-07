@@ -470,6 +470,8 @@
   /* Saved Blocks List */
   #libList { padding: 0 8px 4px; display: flex; flex-direction: column; gap: 2px; }
   #libList .av { background: #2c2c2c; color: var(--claude); }
+  #tplList { padding: 0 8px 4px; display: flex; flex-direction: column; gap: 2px; }
+  #tplList .av { background: #2c2c2c; color: var(--claude); }
 
   /* Sidebar Footer (like Claude Desktop's user/settings bar at bottom-left) */
   .side-foot {
@@ -1404,6 +1406,13 @@
   .sk-acts { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
   .sk-acts button { font-size: 12px; padding: 4px 9px; border-radius: 7px; background: #2a2a2a; border: 1px solid #3a3a3a; color: var(--text-2); }
   .sk-acts button:hover { background: #343434; color: var(--text); }
+  .sk-acts select { font-size: 12px; padding: 4px 6px; border-radius: 7px; background: #2a2a2a; border: 1px solid #3a3a3a; color: var(--text-2); max-width: 190px; }
+  .sk-acts button:disabled { opacity: 0.6; cursor: default; }
+  .dc-row { align-items: flex-start; cursor: default; }
+  .dc-row:hover { background: transparent; }
+  .dc-row .sk-acts { flex: 0 0 180px; flex-direction: column; align-items: stretch; }
+  .dc-row .sk-acts select { max-width: none; }
+  .dc-why { font-size: 12.5px; color: var(--text-2); line-height: 1.45; }
   .sk-list.dim .sk-row { opacity: 0.56; }
   .sk-row {
     display: flex; align-items: center; gap: 12px; padding: 10px 16px;
@@ -1495,6 +1504,9 @@
       <div class="side-sep"></div>
       <div class="side-head"><h4>Chats <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2.5 4l2.5 2.5L7.5 4"/></svg></h4></div>
       <div id="chatList"></div>
+      <div class="side-sep"></div>
+      <div class="side-head"><h4>Templates <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2.5 4l2.5 2.5L7.5 4"/></svg></h4><button class="flat" id="tplSave" title="Save this chart as a template" aria-label="Save this chart as a template">+</button></div>
+      <div id="tplList"></div>
       <div class="side-sep"></div>
       <div class="side-head"><h4>Saved blocks <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2.5 4l2.5 2.5L7.5 4"/></svg></h4></div>
       <div id="libList"></div>
@@ -1825,6 +1837,11 @@ function onState(s) {
   else if (s.focus && s.focus.seq > focusSeq) { focusSeq = s.focus.seq; selected = s.focus.id }
   followClaim()
   render()
+  void onSkillImport(s.skillImport)
+  // The Discover tab redraws only when what it shows changed (heartbeats would close an open menu).
+  const dk = JSON.stringify(s.discover || [])
+  if (dk !== discoverDrawn && settingsOpen && settingsTab === 'discover') renderSettingsBody(true)
+  discoverDrawn = dk
   if ((!didFit || (fitOnNextState && !isPending)) && flow.nodes.length > 0) { didFit = true; fitOnNextState = false; fit() }
   const cur = s.run && s.run.isActive ? s.run.current : null
   if (cur && cur !== followed) {
@@ -1937,6 +1954,7 @@ function render() {
   renderSide()
   renderSubs()
   renderLib()
+  renderTemplates()
   renderBoard()
   if (settingsOpen) renderSettings()
   if (pop) syncPop()
@@ -4264,13 +4282,86 @@ async function confirmRuntimeSwitch(prevRunner, nextRunner, agentName) {
     title: `Switch ${who} to ${runnerShort(to)}?`,
     text: backHome
       ? `Switching from ${runnerShort(from)} back to ${runnerShort(to)} runs ${who} as a native subagent in this ${runnerShort(to)} session.`
-      : `Switching from ${runnerShort(from)} to ${runnerShort(to)} runs ${who} through the ${runnerShort(to)} CLI instead of the current session's native subagent. Preloaded skills switch to ${runnerShort(to)}'s own skills, and most in-chat context and resume history will not carry over (only the prompt, handoff note, and project MEMORY.md are sent).`,
+      : `Switching from ${runnerShort(from)} to ${runnerShort(to)} runs ${who} through the ${runnerShort(to)} CLI instead of the current session's native subagent. Skills it doesn't have natively are given as files it reads first, and most in-chat context and resume history will not carry over (only the prompt, handoff note, and project MEMORY.md are sent).`,
     ok: `Switch to ${runnerShort(to)}`,
   })
 }
 const isHaikuModel = m => /haiku/i.test(m || '')
 const preloadSkillsOn = a => (a && typeof a.preloadSkills === 'boolean' ? a.preloadSkills : !isHaikuModel(a && a.model))
 const availSkills = () => (S && Array.isArray(S.skills) ? S.skills : [])
+const discoverList = () => (S && Array.isArray(S.discover) ? S.discover : [])
+
+// Installing a skill (an imported .skill file, or a Discover pick) into the shared folder:
+// the mod answers through S.skillImport, and an existing skill of that name asks first.
+let skillJob = null
+function pickSkillFile(onInstalled) {
+  let input = el('skImportFile')
+  if (!input) {
+    input = document.createElement('input')
+    input.type = 'file'
+    input.id = 'skImportFile'
+    input.accept = '.skill,.zip,.md'
+    input.hidden = true
+    document.body.appendChild(input)
+  }
+  input.value = ''
+  input.onchange = () => {
+    const f = input.files && input.files[0]
+    if (!f) return
+    const name = (f.name || 'skill.skill').replace(/[^A-Za-z0-9._-]/g, '_')
+    toast('Importing ' + f.name + '…')
+    fetch('/api/upload?name=' + encodeURIComponent(name), { method: 'POST', headers: { 'x-flow-token': token }, body: f })
+      .then(r => (r.ok ? r.json() : Promise.reject(new Error(r.status === 413 ? 'the file is too large' : 'the upload failed'))))
+      .then(j => {
+        skillJob = { op: 'import-skill', sent: Date.now(), onInstalled: typeof onInstalled === 'function' ? onInstalled : null }
+        send({ op: 'import-skill', path: j.path })
+      })
+      .catch(err => toast(`Couldn't import ${f.name}: ${err.message}`))
+  }
+  input.click()
+}
+function installDiscoverSkill(name, onInstalled) {
+  skillJob = { op: 'install-skill', name, sent: Date.now(), onInstalled: onInstalled || null }
+  send({ op: 'install-skill', name })
+  toast('Installing ' + name + '…')
+}
+/** Gives an agent (a settings tab key: sq:<squad>:<n> or sub:<step>) one more skill. */
+function addSkillToAgent(key, name) {
+  const t = resolveSettingsAgent(key)
+  if (!t) return
+  const a = t.agent
+  const next = new Set(enabledSkillSet(a))
+  next.add(name)
+  const fields = { preloadSkills: true, skills: [...next] }
+  if (t.kind === 'squad') sqSend({ op: 'squad-agent', action: 'patch', squad: t.squad.id, index: t.index, set: fields }, () => { a.preloadSkills = true; a.skills = fields.skills })
+  else { patch(t.node.id, fields); t.node.preloadSkills = true; t.node.skills = fields.skills }
+  toast(`Added ${name} to ${t.kind === 'squad' ? a.name : t.node.title}`)
+  renderSettingsNav()
+}
+let skillImportSeen = 0
+let discoverDrawn = ''
+async function onSkillImport(r) {
+  if (!r || !r.at || r.at <= skillImportSeen) return
+  const first = skillImportSeen === 0
+  skillImportSeen = r.at
+  const job = skillJob
+  if (first && !job) return
+  if (!job || r.at < job.sent) return
+  skillJob = null
+  if (r.ok) {
+    toast(`Installed ${r.name} for every agent`)
+    if (job.onInstalled) job.onInstalled(r.name)
+    return
+  }
+  if (r.exists) {
+    const yes = await ask({ title: `Replace "${r.name}"?`, text: `A shared skill named "${r.name}" is already installed in ~/.agents/skills. Replacing it overwrites that folder.`, ok: 'Replace' })
+    if (!yes) return
+    skillJob = { ...job, sent: Date.now() }
+    send(job.op === 'install-skill' ? { op: 'install-skill', name: job.name, replace: true } : { op: 'import-skill', again: true, replace: true })
+    return
+  }
+  toast(`Couldn't install it: ${r.error || 'unknown error'}`)
+}
 function skillRunnerOf(s) {
   if (!s) return 'claude'
   if (s.runner) return s.runner
@@ -4387,7 +4478,7 @@ function resolveSettingsAgent(tab) {
 function renderSettings() {
   if (!settingsOpen) return
   ensureSettingsShell()
-  if (settingsTab !== 'general' && settingsTab !== 'models' && settingsTab !== 'skills' && !resolveSettingsAgent(settingsTab)) settingsTab = 'general'
+  if (!['general', 'models', 'skills', 'discover'].includes(settingsTab) && !resolveSettingsAgent(settingsTab)) settingsTab = 'general'
   renderSettingsNav()
   renderSettingsBody(true)
 }
@@ -4438,11 +4529,13 @@ function renderSettingsNav() {
   const showGeneral = match('general memory across chats handoff tailor tell next agent job wire style spline linear straight help')
   const showModels = match('models cross-agent antigravity claude codex gemini opus sonnet haiku gpt deepseek')
   const showSkills = match('preloaded skills skills')
-  if (showGeneral || showModels || showSkills) {
+  const showDiscover = match('discover recommended skills add install')
+  if (showGeneral || showModels || showSkills || showDiscover) {
     addSec('Settings')
     if (showGeneral) addItem('general', 'General')
     if (showModels) addItem('models', 'Models', { badge: extraModelsList().length ? String(extraModelsList().length) : '' })
     if (showSkills) addItem('skills', 'Preloaded Skills', { badge: availSkills().length ? String(availSkills().length) : '' })
+    if (showDiscover) addItem('discover', 'Discover', { badge: discoverList().length ? String(discoverList().length) : '' })
   }
 
   for (const sq of squads()) {
@@ -4501,11 +4594,9 @@ function renderSettingsBody(keepScroll) {
     wrap.innerHTML = `
       <div class="set-hdr">
         <h2 class="set-title">General</h2>
-        <p class="set-sub">Configure agent memory across chats, canvas wire routing, and editor help.</p>
       </div>
       <div class="set-group">
         <div class="set-ghead"><h3 class="set-gtitle">Memory across chats</h3></div>
-        <p class="set-gdesc">Agents always keep their work within a chat. These switches carry notes to other chats; each agent also has its own switch.</p>
         <div class="set-card">
           <label class="set-row">
             <div class="set-row-info">
@@ -4662,7 +4753,6 @@ function renderSettingsBody(keepScroll) {
     wrap.innerHTML = `
       <div class="set-hdr">
         <h2 class="set-title">Models</h2>
-        <p class="set-sub">Every ${runnerShort(host)} session shows all ${runnerShort(host)} models by default (you can turn individual ones off for this session below) plus any cross-agent models you enable.</p>
       </div>
       <div class="set-group">
         <div class="set-ghead">
@@ -4783,12 +4873,14 @@ function renderSettingsBody(keepScroll) {
     wrap.innerHTML = `
       <div class="set-hdr">
         <h2 class="set-title">Preloaded Skills</h2>
-        <p class="set-sub">Installed skills discovered for every local agent (Antigravity, Claude, Codex, OpenCode, dsh, Cursor, ZCode, and shared). Enabled by default for every model except Haiku — select an agent on the left to pick skills one by one.</p>
       </div>
       <div class="set-group">
         <div class="set-ghead">
-          <h3 class="set-gtitle" style="font-variant-numeric:tabular-nums">Installed skills by agent (${all.length})</h3>
-          <button type="button" id="skRefreshAll">Refresh skills</button>
+          <h3 class="set-gtitle" style="font-variant-numeric:tabular-nums">Installed (${all.length})</h3>
+          <span style="display:flex;gap:8px">
+            <button type="button" id="skImportAll">Import .skill…</button>
+            <button type="button" id="skRefreshAll">Refresh skills</button>
+          </span>
         </div>
         <div class="set-card">
           <div class="sk-bar">
@@ -4802,6 +4894,7 @@ function renderSettingsBody(keepScroll) {
     sf.value = skillFilter
     sf.addEventListener('input', () => { skillFilter = sf.value; renderSettingsBody(true) })
     el('skRefreshAll').addEventListener('click', () => { send({ op: 'refresh-skills' }); toast('Refreshing skills…') })
+    el('skImportAll').addEventListener('click', pickSkillFile)
     const card = el('skOverviewCard')
     if (!shown.length) {
       card.innerHTML = `<div class="sk-empty">${all.length ? 'No skills match your search.' : 'No skills detected yet. Click Refresh skills to rescan installed local agents.'}</div>`
@@ -4832,6 +4925,58 @@ function renderSettingsBody(keepScroll) {
           card.appendChild(row)
         }
       }
+    }
+    body.scrollTop = prevScroll
+    return
+  }
+
+  if (settingsTab === 'discover') {
+    const picks = discoverList()
+    const members = []
+    for (const sq of squads()) sq.agents.forEach((ag, i) => members.push({ key: `sq:${sq.id}:${i}`, label: `${ag.name} (${sq.name})`, runner: ag.runner || 'claude' }))
+    for (const n of flow.nodes) if (n.kind === 'subagent') members.push({ key: `sub:${n.id}`, label: `${n.title} (step)`, runner: n.runner || 'claude' })
+    const wrap = document.createElement('div')
+    wrap.innerHTML = `
+      <div class="set-hdr">
+        <h2 class="set-title">Discover</h2>
+      </div>
+      <div class="set-group">
+        <div class="set-ghead"><h3 class="set-gtitle" style="font-variant-numeric:tabular-nums">Recommended (${picks.length})</h3></div>
+        <div class="set-card" id="dcCard"></div>
+      </div>`
+    body.appendChild(wrap)
+    const card = el('dcCard')
+    if (!picks.length) card.innerHTML = '<div class="sk-empty">No recommended skills are listed.</div>'
+    for (const d of picks) {
+      const row = document.createElement('div')
+      row.className = 'sk-row dc-row'
+      row.innerHTML = `<div class="sk-main"><div class="sk-name"></div><div class="dc-why"></div></div><div class="sk-acts"></div>`
+      row.querySelector('.sk-name').textContent = d.title || d.name
+      row.querySelector('.dc-why').textContent = d.why || ''
+      const acts = row.querySelector('.sk-acts')
+      const inst = document.createElement('button')
+      inst.type = 'button'
+      if (!d.found) { inst.textContent = 'Not on this computer'; inst.disabled = true }
+      else if (d.installed) { inst.textContent = 'Installed'; inst.disabled = true; inst.title = 'Already in ~/.agents/skills' }
+      else { inst.textContent = 'Install for every agent'; inst.addEventListener('click', () => installDiscoverSkill(d.name)) }
+      acts.appendChild(inst)
+      if (d.found && members.length) {
+        const sel = document.createElement('select')
+        sel.setAttribute('aria-label', `Add ${d.title || d.name} to a team member`)
+        sel.innerHTML = '<option value="">Add to…</option>'
+        for (const m of members) { const o = document.createElement('option'); o.value = m.key; o.textContent = m.label; sel.appendChild(o) }
+        sel.addEventListener('change', () => {
+          const m = members.find(x => x.key === sel.value)
+          sel.value = ''
+          if (!m) return
+          // Claude reads its own skill folders; every other runner gets the shared copy's path.
+          const native = availSkills().some(s => s.name === d.name && skillRunnerOf(s) === m.runner)
+          if (native || d.installed) addSkillToAgent(m.key, d.name)
+          else installDiscoverSkill(d.name, () => addSkillToAgent(m.key, d.name))
+        })
+        acts.appendChild(sel)
+      }
+      card.appendChild(row)
     }
     body.scrollTop = prevScroll
     return
@@ -4928,6 +5073,7 @@ function renderSettingsBody(keepScroll) {
             <button type="button" id="skNone">None</button>
             <button type="button" id="skReset">Reset default</button>
             <button type="button" id="skRefresh">Refresh</button>
+            <button type="button" id="skImport">Import .skill…</button>
           </div>
         </div>
         <div class="sk-list${isOn ? '' : ' dim'}" id="skList"></div>
@@ -4957,9 +5103,8 @@ function renderSettingsBody(keepScroll) {
   pre.addEventListener('change', () => commit({ preloadSkills: pre.checked }))
 
   el('skCount').textContent = all.length ? `${effectiveCount} / ${all.length} enabled` : (isOn ? 'All skills' : 'Off')
-  el('skHint').textContent = isOn
-    ? 'Toggle individual skills on or off for this agent.'
-    : 'Preload skills is off for this agent. Turn it on above, or toggle any skill below to enable just that skill.'
+  el('skHint').textContent = isOn ? '' : 'Preloading is off. A skill turned on below still loads.'
+  el('skHint').hidden = isOn
 
   const filt = el('skFilter')
   filt.value = skillFilter
@@ -4972,14 +5117,34 @@ function renderSettingsBody(keepScroll) {
   el('skNone').addEventListener('click', () => commit({ preloadSkills: false, skills: [] }))
   el('skReset').addEventListener('click', () => commit({ preloadSkills: null, skills: null }))
   el('skRefresh').addEventListener('click', () => { send({ op: 'refresh-skills' }); toast('Refreshing skills…') })
+  // An imported skill goes on this agent's list as soon as it is installed.
+  el('skImport').addEventListener('click', () => pickSkillFile(name => {
+    const next = new Set(enabledSkillSet(a))
+    next.add(name)
+    commit({ preloadSkills: true, skills: [...next] })
+  }))
 
   const list = el('skList')
   const fq = (skillFilter || settingsQuery || '').trim().toLowerCase()
-  const shown = all.filter(s => !fq || s.name.toLowerCase().includes(fq) || skillSourceLabel(s).toLowerCase().includes(fq))
+  const match = s => !fq || s.name.toLowerCase().includes(fq) || skillSourceLabel(s).toLowerCase().includes(fq) || skillRunnerLabel(skillRunnerOf(s)).toLowerCase().includes(fq)
+  // Any other agent's skill can be given to this agent too: it is told to read that SKILL.md.
+  const own = new Set(allNames)
+  const otherSeen = new Set()
+  const others = availSkills().filter(s => !own.has(s.name) && !otherSeen.has(s.name) && otherSeen.add(s.name))
+  const shown = [...all.filter(match), ...others.filter(match)]
   if (!shown.length) {
-    list.innerHTML = `<div class="sk-empty">${all.length ? 'No skills match your filter.' : 'No skills detected yet. Click Refresh to rescan this session.'}</div>`
+    list.innerHTML = `<div class="sk-empty">${all.length || others.length ? 'No skills match your filter.' : 'No skills detected yet. Click Refresh to rescan this session.'}</div>`
   } else {
+    let headed = false
     for (const s of shown) {
+      if (!own.has(s.name) && !headed) {
+        headed = true
+        const gh = document.createElement('div')
+        gh.className = 'set-sec'
+        gh.style.padding = '10px 14px 4px'
+        gh.textContent = 'Other agents'
+        list.appendChild(gh)
+      }
       const checked = enabled.has(s.name)
       const row = document.createElement('label')
       row.className = 'sk-row'
@@ -4988,7 +5153,7 @@ function renderSettingsBody(keepScroll) {
       const metaEl = row.querySelector('.sk-meta')
       const tag = document.createElement('span')
       tag.className = 'sk-tag'
-      tag.textContent = skillSourceLabel(s)
+      tag.textContent = own.has(s.name) ? skillSourceLabel(s) : skillRunnerLabel(skillRunnerOf(s)) + ' · ' + skillSourceLabel(s)
       metaEl.appendChild(tag)
       if (s.tokens) {
         const tk = document.createElement('span')
@@ -5000,7 +5165,8 @@ function renderSettingsBody(keepScroll) {
       sw.addEventListener('change', () => {
         const next = new Set(enabled)
         if (sw.checked) next.add(s.name); else next.delete(s.name)
-        const allPicked = allNames.length > 0 && allNames.every(name => next.has(name))
+        // "All" (no list) only means this agent's own skills, so any other agent's skill keeps an explicit list.
+        const allPicked = allNames.length > 0 && allNames.every(name => next.has(name)) && [...next].every(name => own.has(name))
         if (!isOn && sw.checked) {
           commit({ preloadSkills: true, skills: allPicked ? null : [...next] })
         } else {
@@ -6098,6 +6264,62 @@ async function removeMany(ids) {
   render()
   send({ op: 'remove-many', ids })
 }
+
+// ------------------------------------------------------------ templates
+// Whole workflows to start a task from: the built-in ones and those saved here.
+// Auto mode picks one by itself; here the person loads one by hand.
+const templatesOf = () => (S && Array.isArray(S.templates) ? S.templates : [])
+function renderTemplates() {
+  const list = el('tplList')
+  if (!list) return
+  const all = templatesOf()
+  const key = all.map(t => t.id + ':' + t.title + ':' + t.steps + ':' + t.use).join('|')
+  if (list.dataset.key === key) return
+  list.dataset.key = key
+  list.textContent = ''
+  for (const t of all) {
+    const row = document.createElement('div')
+    row.className = 'ag lib'
+    row.title = (t.use || t.title) + "\n\nClick to load it as this chat's chart."
+    row.innerHTML = '<span class="av"></span><span class="ag-name"></span><span class="ag-model"></span><button class="flat sq-more" title="More" aria-label="More"><svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg></button>'
+    row.querySelector('.av').innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.5" y="6" width="4" height="4" rx="1"/><rect x="10.5" y="2.5" width="4" height="4" rx="1"/><rect x="10.5" y="9.5" width="4" height="4" rx="1"/><path d="M5.5 8h2.5M8 4.5v7M8 4.5h2.5M8 11.5h2.5"/></svg>'
+    row.querySelector('.ag-name').textContent = t.title
+    row.querySelector('.ag-model').textContent = t.steps + (t.steps === 1 ? ' step' : ' steps')
+    row.addEventListener('click', e => { if (!e.target.closest('.sq-more')) useTemplate(t) })
+    row.querySelector('.sq-more').addEventListener('click', e => {
+      e.stopPropagation()
+      const r = e.currentTarget.getBoundingClientRect()
+      const items = [['Load as this chart', () => useTemplate(t)]]
+      if (!t.builtIn) {
+        items.push(['Rename', async () => { const v = await ask({ title: 'Rename template', ok: 'Rename', input: t.title }); if (v && v.trim()) send({ op: 'template', action: 'rename', id: t.id, title: v.trim() }) }])
+        items.push(['Edit when to use it', async () => { const v = await ask({ title: 'When should it be used?', text: 'Auto mode reads this to pick a template for a task.', ok: 'Save', input: t.use }); if (v && v.trim()) send({ op: 'template', action: 'rename', id: t.id, use: v.trim() }) }])
+        items.push(['Delete', async () => { if (await ask({ title: `Delete "${t.title}"?`, text: 'Only the template goes; charts made from it stay.', ok: 'Delete', danger: true })) send({ op: 'template', action: 'remove', id: t.id }) }])
+      }
+      openMenu(items, r.right, r.bottom + 4, true)
+    })
+    list.appendChild(row)
+  }
+}
+async function useTemplate(t) {
+  const running = !!(S && S.run && S.run.isActive)
+  const has = flow.nodes.length > 0
+  if (has || running) {
+    const text = (running ? 'A run is going on this chart. ' : '') + `"${t.title}" replaces this chart's steps and wires (${t.steps} ${t.steps === 1 ? 'step' : 'steps'}). Squads and settings stay, and Undo brings the old chart back.`
+    if (!(await ask({ title: `Load "${t.title}"?`, text, ok: 'Load template' }))) return
+  }
+  send({ op: 'template', action: 'apply', id: t.id })
+  toast(`Loaded ${t.title}`)
+}
+async function saveTemplate() {
+  if (!flow.nodes.length) { toast('The chart is empty: add steps first.'); return }
+  const title = await ask({ title: 'Save this chart as a template', text: 'A template with the same name is replaced.', ok: 'Next', input: '' })
+  if (!title || !title.trim()) return
+  const use = await ask({ title: 'When should it be used?', text: 'Describe the kind of task it fits. Auto mode reads this to pick a template.', ok: 'Save template', input: '' })
+  if (use === false || use === null || use === undefined) return
+  send({ op: 'template', action: 'save', title: title.trim(), use: String(use).trim() })
+  toast(`Saved template ${title.trim()}`)
+}
+el('tplSave').addEventListener('click', saveTemplate)
 
 // ------------------------------------------------------------ saved blocks
 function renderLib() {

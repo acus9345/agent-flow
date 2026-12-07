@@ -1,4 +1,4 @@
-import type { AgentRunner, EdgeKind, Flow, FlowBlock, FlowEdge, FlowMessage, FlowNode, SavedBlock, FlowRun, LoopLimit, NodeKind, NodeStatus, Participant, Squad, SquadAgent, TraceEntry } from '../types'
+import type { AgentRunner, EdgeKind, Flow, FlowBlock, FlowEdge, FlowMessage, FlowNode, FlowTemplate, SavedBlock, FlowRun, LoopLimit, NodeKind, NodeStatus, Participant, Squad, SquadAgent, TraceEntry } from '../types'
 
 export const RUNNERS: readonly { value: AgentRunner; label: string }[] = [
   { value: 'claude', label: 'Claude (built-in)' },
@@ -561,6 +561,7 @@ export function normalizeFlow(stored: unknown): Flow {
   const squads = Array.isArray(stored.squads) ? squadsFrom(stored.squads) : [exampleSquad()]
   const blocks = cleanBlocks(nodes, blocksFrom(stored.blocks))
   const library = libraryFrom(stored.library)
+  const templates = templatesFrom(stored.templates)
   const extraModels = Array.isArray(stored.extraModels)
     ? [...new Set(stored.extraModels.filter((x): x is string => typeof x === 'string').map(x => x.trim().slice(0, 120)).filter(Boolean))].slice(0, 64)
     : []
@@ -580,6 +581,7 @@ export function normalizeFlow(stored: unknown): Flow {
     ...memoryFrom(stored.memory),
     ...(blocks.length > 0 ? { blocks } : {}),
     ...(library.length > 0 ? { library } : {}),
+    ...(templates.length > 0 ? { templates } : {}),
   }
 }
 
@@ -630,6 +632,163 @@ function libraryFrom(raw: unknown): SavedBlock[] {
       return { id: slug(str(b.id, '')) || 'saved', title: str(b.title, '').trim().slice(0, 60) || 'Block', nodes, edges: cleanEdges(nodes, edges) }
     })
     .filter(b => b.nodes.length > 0)
+}
+
+// --------------------------------------------------------------- templates
+
+export const MAX_TEMPLATES = 24
+
+const VERIFY_PROMPT = `Run the project's tests, linters and type-check (find the commands in its README, package files or CI config). Do not change any files.
+
+Report each command with its exit code, and quote the relevant lines of any failure.
+
+End your report with exactly one line: VERDICT: PASS or VERDICT: FAIL.`
+
+const REVIEW_PROMPT = `Review the changed code (git diff) for bugs, edge cases, security problems and missing tests. Do not change any files.
+
+List blocking issues first, each with file:line and a fix; then minor ones.
+
+End your report with exactly one line: VERDICT: PASS (no blocking issues) or VERDICT: FAIL.`
+
+/**
+ * Whole workflows to start a task from. Auto mode picks the one whose `use` fits the
+ * task and adapts it; the person can load one from the sidebar. Steps only use the
+ * main agent and subagents, so they work without any particular squad.
+ */
+export function builtInTemplates(): FlowTemplate[] {
+  const verify = (id = 'verify') => node({ id, title: 'Run the checks', kind: 'subagent', model: 'sonnet', task: 'Run the tests, linters and type-check and report pass or fail with the failing lines.', prompt: VERIFY_PROMPT })
+  const review = () => node({ id: 'review', title: 'Review the diff', kind: 'subagent', model: 'opus', effort: 'high', task: 'Review the diff for bugs, edge cases, security problems and missing tests.', prompt: REVIEW_PROMPT })
+  const t = (id: string, title: string, use: string, nodes: FlowNode[], edges: FlowEdge[]): FlowTemplate => ({ id, title, use, nodes, edges, builtIn: true })
+  return [
+    t('small-change', 'Small change', 'A one-file fix, rename, config or copy tweak that one agent can do and check alone.', [
+      node({ id: 'do', title: 'Make the change', kind: 'main', task: 'Make the change, run the tests or the closest check, and report what changed and how it was verified.' }),
+    ], []),
+    t('bug-fix', 'Bug fix', 'A bug, crash, failing test or wrong behaviour to track down and fix.', [
+      node({ id: 'reproduce', title: 'Reproduce & find the cause', kind: 'main', task: 'Reproduce the bug: find the failing case, add a test that fails because of it, and name the root cause with file:line.' }),
+      node({ id: 'fix', title: 'Fix the root cause', kind: 'main', task: 'Fix the root cause, not the symptom. Keep the change small and make the new test pass.' }),
+      verify(),
+      review(),
+    ], [
+      edge('reproduce', 'fix', 'next'),
+      edge('fix', 'verify', 'next', { payload: 'diff' }),
+      edge('verify', 'review', 'next', { when: PASS, payload: 'diff' }),
+      edge('verify', 'fix', 'loop', { when: FAIL, max: 2, onLimit: 'ask', payload: 'failures' }),
+      edge('review', 'fix', 'loop', { when: FAIL, max: 2, onLimit: 'ask', payload: 'failures' }),
+    ]),
+    t('feature', 'Feature', 'A new feature or a change across several files that needs a plan, code, tests and review.', [
+      node({ id: 'plan', title: 'Plan', kind: 'main', task: 'Read the relevant code and write a short plan: files to change, the approach, acceptance criteria, and what is out of scope.' }),
+      node({ id: 'build', title: 'Build it', kind: 'main', task: 'Implement the plan with tests for the new behaviour. Keep to the files the plan names.' }),
+      verify(),
+      review(),
+      node({ id: 'fix', title: 'Fix what failed', kind: 'main', task: 'Fix every blocking issue the checks or the review found, then rerun the checks.' }),
+    ], [
+      edge('plan', 'build', 'next'),
+      edge('build', 'verify', 'next', { payload: 'diff' }),
+      edge('verify', 'review', 'next', { when: PASS, payload: 'diff' }),
+      edge('verify', 'fix', 'next', { when: FAIL, payload: 'failures' }),
+      edge('review', 'fix', 'next', { when: FAIL, payload: 'failures' }),
+      edge('fix', 'verify', 'loop', { max: 2, onLimit: 'ask', payload: 'diff' }),
+    ]),
+    t('ui-change', 'UI change', 'Interface work: a new screen or component, layout, styling, or interaction changes to check by using the app.', [
+      node({ id: 'build', title: 'Build the UI', kind: 'main', task: "Make the interface change, matching the project's existing look. Cover the empty, loading and error states and keyboard use." }),
+      node({ id: 'try', title: 'Use it like a user', kind: 'subagent', model: 'sonnet', task: 'Open the app and use the changed screen: the main path, edge cases, a narrow window and the keyboard. Report what broke with steps to reproduce, and end with VERDICT: PASS or VERDICT: FAIL.' }),
+      node({ id: 'fix', title: 'Fix what broke', kind: 'main', task: 'Fix what the user test found, then check those paths again yourself.' }),
+    ], [
+      edge('build', 'try', 'next'),
+      edge('try', 'fix', 'next', { when: FAIL, payload: 'failures' }),
+      edge('fix', 'try', 'loop', { max: 2, onLimit: 'ask' }),
+    ]),
+    t('research', 'Research', 'A question to answer or options to compare, with no code change; the parts can be looked into in parallel.', [
+      node({ id: 'split', title: 'Split the question', kind: 'main', task: 'Split the question into 2–3 independent parts (separate sources, files or questions) and give one to each researcher.' }),
+      node({ id: 'part-a', title: 'Research part A', kind: 'subagent', model: 'sonnet', task: 'Look into the part of the question you are given. Report findings with their sources (file paths or URLs) and how sure you are.' }),
+      node({ id: 'part-b', title: 'Research part B', kind: 'subagent', model: 'sonnet', task: 'Look into the part of the question you are given. Report findings with their sources (file paths or URLs) and how sure you are.' }),
+      node({ id: 'answer', title: 'Check & answer', kind: 'main', task: 'Check the findings against each other and their sources, then answer the question and say what is still unsure.' }),
+    ], [
+      edge('split', 'part-a', 'next'),
+      edge('split', 'part-b', 'next'),
+      edge('part-a', 'answer', 'next', { payload: 'summary' }),
+      edge('part-b', 'answer', 'next', { payload: 'summary' }),
+    ]),
+    t('release', 'Release', 'A finished change to ship: version, changelog, commit, push, publish and watch CI.', [
+      node({ id: 'prep', title: 'Prepare the release', kind: 'main', task: 'Run the tests, bump the version and write the changelog entry the way this project does.' }),
+      node({ id: 'publish', title: 'Publish', kind: 'main', task: 'Commit, push, tag and publish the way this project releases.', askFirst: true }),
+      node({ id: 'ci', title: 'Watch CI', kind: 'subagent', model: 'haiku', task: 'Watch the CI run for the pushed commit until it finishes and report pass or fail, with the failing log lines.', prompt: CI_PROMPT }),
+      node({ id: 'fix', title: 'Fix CI', kind: 'main', task: 'Fix what failed in CI and push the fix.' }),
+    ], [
+      edge('prep', 'publish', 'next'),
+      edge('publish', 'ci', 'next'),
+      edge('ci', 'fix', 'next', { when: FAIL, payload: 'failures' }),
+      edge('fix', 'ci', 'loop', { max: 2, onLimit: 'ask' }),
+    ]),
+  ]
+}
+
+function templatesFrom(raw: unknown): FlowTemplate[] {
+  if (!Array.isArray(raw)) return []
+  const out: FlowTemplate[] = []
+  for (const t of raw.filter(isRecord).slice(0, MAX_TEMPLATES)) {
+    const shape = normalizeFlow({ nodes: Array.isArray(t.nodes) ? t.nodes : [], edges: Array.isArray(t.edges) ? t.edges : [], blocks: t.blocks, squads: [] })
+    if (shape.nodes.length === 0) continue
+    const id = slug(str(t.id, '')) || 'template'
+    if (out.some(x => x.id === id)) continue
+    out.push({
+      id,
+      title: str(t.title, '').trim().slice(0, 60) || 'Template',
+      use: str(t.use, '').trim().slice(0, 300),
+      nodes: shape.nodes,
+      edges: shape.edges,
+      ...(shape.blocks?.length ? { blocks: shape.blocks } : {}),
+    })
+  }
+  return out
+}
+
+/** Every template: the person's saved ones first (one may replace a built-in of the same id), then the built-in ones. */
+export function allTemplates(flow: Flow): FlowTemplate[] {
+  const own = flow.templates ?? []
+  return [...own, ...builtInTemplates().filter(b => !own.some(t => t.id === b.id))]
+}
+
+/** What the editor and the prompt show of each template. */
+export function templateList(flow: Flow): { id: string; title: string; use: string; steps: number; builtIn: boolean }[] {
+  return allTemplates(flow).map(t => ({ id: t.id, title: t.title, use: t.use, steps: t.nodes.filter(n => n.kind !== 'advisor' && n.kind !== 'report').length, builtIn: t.builtIn === true }))
+}
+
+/** Loads a template as the chart (the squads and settings stay), saves the chart as one, or edits or removes a saved one. */
+function templateOp(flow: Flow, op: Extract<FlowOp, { op: 'template' }>): Flow {
+  const own = flow.templates ?? []
+  const withTemplates = (list: FlowTemplate[]): Flow => {
+    const { templates: _old, ...rest } = flow
+    return list.length > 0 ? { ...rest, templates: list } : rest
+  }
+  switch (op.action) {
+    case 'apply': {
+      const t = allTemplates(flow).find(x => x.id === op.id)
+      if (t === undefined) return flow
+      const { blocks: _old, ...rest } = flow
+      const nodes = t.nodes.map(n => ({ ...n, participants: n.participants.map(p => ({ ...p })), members: [...n.members] }))
+      const shaped: Flow = { ...rest, nodes, edges: cleanEdges(nodes, t.edges.map(e => ({ ...e }))), ...(t.blocks?.length ? { blocks: cleanBlocks(nodes, t.blocks) } : {}) }
+      return autoLayout(shaped)
+    }
+    case 'save': {
+      if (op.title === '' || flow.nodes.length === 0) return flow
+      const x0 = Math.min(...flow.nodes.map(n => n.x)), y0 = Math.min(...flow.nodes.map(n => n.y))
+      const same = own.find(t => t.title.toLowerCase() === op.title.toLowerCase())
+      const saved: FlowTemplate = {
+        id: same?.id ?? uniqueBlockId([...own, ...builtInTemplates()], op.title),
+        title: op.title,
+        use: op.use || same?.use || '',
+        nodes: flow.nodes.map(n => ({ ...n, x: n.x - x0, y: n.y - y0 })),
+        edges: flow.edges.map(e => ({ ...e })),
+        ...(flow.blocks?.length ? { blocks: flow.blocks.map(b => ({ ...b, nodes: [...b.nodes] })) } : {}),
+      }
+      return withTemplates(same ? own.map(t => (t.id === same.id ? saved : t)) : [...own, saved].slice(-MAX_TEMPLATES))
+    }
+    case 'rename':
+      return withTemplates(own.map(t => (t.id === op.id ? { ...t, ...(op.title ? { title: op.title } : {}), ...(op.use ? { use: op.use } : {}) } : t)))
+    case 'remove':
+      return withTemplates(own.filter(t => t.id !== op.id))
+  }
 }
 
 function uniqueBlockId(taken: readonly { id: string }[], wanted: string): string {
@@ -830,6 +989,7 @@ export type FlowOp =
   | { op: 'remove-many'; ids: string[] }
   | { op: 'block'; action: 'add' | 'rename' | 'ungroup' | 'leave' | 'join' | 'save'; id: string; title: string; nodes: string[] }
   | { op: 'library'; action: 'insert' | 'rename' | 'remove'; id: string; title: string; x: number; y: number }
+  | { op: 'template'; action: 'apply' | 'save' | 'rename' | 'remove'; id: string; title: string; use: string }
 
 /** Reads an op the editor sent; undefined for anything else. */
 export function parseOp(raw: unknown): FlowOp | undefined {
@@ -854,6 +1014,11 @@ export function parseOp(raw: unknown): FlowOp | undefined {
       const actions = ['insert', 'rename', 'remove'] as const
       const action = actions.find(a => a === raw.action)
       return action === undefined ? undefined : { op: 'library', action, id: str(raw.id, ''), title: str(raw.title, '').trim().slice(0, 60), x: num(raw.x, 0), y: num(raw.y, 0) }
+    }
+    case 'template': {
+      const actions = ['apply', 'save', 'rename', 'remove'] as const
+      const action = actions.find(a => a === raw.action)
+      return action === undefined ? undefined : { op: 'template', action, id: str(raw.id, ''), title: str(raw.title, '').trim().slice(0, 60), use: str(raw.use, '').trim().slice(0, 300) }
     }
     case 'move':
       return { op: 'move', id, x: num(raw.x, 0), y: num(raw.y, 0) }
@@ -933,6 +1098,8 @@ export function applyOp(flow: Flow, op: FlowOp): { flow: Flow; added?: string } 
       return { flow: blockOp(flow, op, withNodes) }
     case 'library':
       return libraryOp(flow, op, withNodes)
+    case 'template':
+      return { flow: templateOp(flow, op) }
     case 'move':
       return { flow: withNodes(flow.nodes.map(n => (n.id === op.id ? nodeFields({ x: op.x, y: op.y }, n) : n))) }
     case 'patch':
@@ -977,7 +1144,7 @@ export function applyOp(flow: Flow, op: FlowOp): { flow: Flow; added?: string } 
       return { flow: autoLayout(flow) }
     case 'reset':
       // The squads are the person's: a reset of the steps keeps them.
-      return { flow: { ...defaultFlow(), everyPrompt: flow.everyPrompt, squads: flow.squads, checkpoint: flow.checkpoint, ...(flow.auto ? { auto: true } : {}), ...(flow.tailorHandoff === false ? { tailorHandoff: false } : {}), ...(flow.extraModels?.length ? { extraModels: flow.extraModels } : {}), ...(flow.disabledModels?.length ? { disabledModels: flow.disabledModels } : {}), ...(flow.memory ? { memory: flow.memory } : {}), ...(flow.library ? { library: flow.library } : {}) } }
+      return { flow: { ...defaultFlow(), everyPrompt: flow.everyPrompt, squads: flow.squads, checkpoint: flow.checkpoint, ...(flow.auto ? { auto: true } : {}), ...(flow.tailorHandoff === false ? { tailorHandoff: false } : {}), ...(flow.extraModels?.length ? { extraModels: flow.extraModels } : {}), ...(flow.disabledModels?.length ? { disabledModels: flow.disabledModels } : {}), ...(flow.memory ? { memory: flow.memory } : {}), ...(flow.library ? { library: flow.library } : {}), ...(flow.templates ? { templates: flow.templates } : {}) } }
     case 'every':
       return { flow: { ...flow, everyPrompt: op.on } }
     case 'checkpoint':

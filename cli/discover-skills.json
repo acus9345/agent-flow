@@ -1,0 +1,65 @@
+{
+  "about": "Skills the Settings → Discover tab offers to any agent. `sources` are folders under the home folder holding the skill's SKILL.md, tried in order; `*` matches one folder name.",
+  "skills": [
+    {
+      "name": "ui-engineering-invariants",
+      "title": "UI engineering invariants",
+      "why": "Measurable UI rules: hit targets, focus rings, contrast.",
+      "for": "UI designer, front-end workers",
+      "sources": [
+        ".claude/skills/ui-engineering-invariants",
+        ".agents/skills/ui-engineering-invariants"
+      ]
+    },
+    {
+      "name": "product-copy-audit",
+      "title": "Product copy audit",
+      "why": "Rewrites UI text and docs into short, factual copy.",
+      "for": "Copy & docs, release notes",
+      "sources": [
+        ".claude/skills/product-copy-audit",
+        ".agents/skills/product-copy-audit"
+      ]
+    },
+    {
+      "name": "dev-habits",
+      "title": "Dev habits",
+      "why": "Tests, review and a security pass after each change.",
+      "for": "Workers, leads",
+      "sources": [
+        ".claude/plugins/cache/dev-habits/dev-habits/*/skills/dev-habits",
+        ".agents/skills/dev-habits"
+      ]
+    },
+    {
+      "name": "ship",
+      "title": "Ship (shipkit)",
+      "why": "Publishes to GitHub, npm, crates.io or PyPI, with checks.",
+      "for": "Release ops",
+      "sources": [
+        ".claude/plugins/cache/shipkit/shipkit/*/skills/ship",
+        ".agents/skills/ship"
+      ]
+    },
+    {
+      "name": "deskcrew",
+      "title": "deskcrew",
+      "why": "Drives desktop apps in the background to test them.",
+      "for": "QA tester, desktop app work",
+      "sources": [
+        ".claude/skills/deskcrew",
+        ".agents/skills/deskcrew"
+      ]
+    },
+    {
+      "name": "ego-browser",
+      "title": "ego-browser",
+      "why": "Drives a real browser with your sign-ins.",
+      "for": "QA tester, web work",
+      "sources": [
+        ".claude/skills/ego-browser",
+        ".agents/skills/ego-browser"
+      ]
+    }
+  ]
+}

@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { spawn, spawnSync } from 'node:child_process'
 
 process.removeAllListeners('warning')
-const { normalizeFlow, ordered, preloadSkillsOn, runnerOf, stepNumbers, teamOf } = await import('../hooks/flow.ts')
+const { normalizeFlow, ordered, preloadSkillsOn, runnerOf, stepNumbers, teamOf, templateList } = await import('../hooks/flow.ts')
 const { detectLocalAgents, discoverLocalModels, runLocalAgent } = await import('../cli/run-local.mjs')
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -316,7 +316,7 @@ function flowOf(store, chat) {
   const own = store[`flow:${chat}`]
   const shared = store.flow && typeof store.flow === 'object' ? store.flow : {}
   const base = own && typeof own === 'object' ? own : { nodes: [], edges: [] }
-  return normalizeFlow({ ...base, squads: shared.squads, memory: shared.memory, tailorHandoff: shared.tailorHandoff, extraModels: shared.extraModels, library: shared.library })
+  return normalizeFlow({ ...base, squads: shared.squads, memory: shared.memory, tailorHandoff: shared.tailorHandoff, extraModels: shared.extraModels, library: shared.library, templates: shared.templates })
 }
 
 async function isAlive(port) {
@@ -419,10 +419,12 @@ function summarizeFlow(flow, chat) {
     lines.push('Saved blocks:')
     for (const b of flow.library) lines.push(`  [${b.id}] "${b.title}" (${b.nodes.length} cards)`)
   }
+  lines.push('Templates (whole workflows; template use <id> loads one):')
+  for (const t of templateList(flow)) lines.push(`  [${t.id}] "${t.title}" (${t.steps} steps${t.builtIn ? ', built-in' : ''}): ${t.use || 'no description'}`)
   if (flow.auto) {
     lines.push('')
     lines.push('AUTO MODE IS ON — REQUIRED:')
-    lines.push('- Actively reshape the workflow on the canvas BEFORE executing and whenever the plan shifts (via flow_edit or cli/af.mjs). Do not leave mismatched default steps or generic prompts.')
+    lines.push('- Actively reshape the workflow on the canvas BEFORE executing and whenever the plan shifts (via flow_edit or cli/af.mjs). Start from the template that fits the task (template use <id>), then adapt it. Do not leave mismatched default steps or generic prompts.')
     lines.push('- Create/update squads and tailor every member/subagent prompt, model (any model listed in Models above), effort, runner, tools, and skills to this task.')
     lines.push('- Use conditional ("if") next wires, bounded retry loop wires, ask (advisor) wires, report wires, and block merge/ungroup/join/leave/save to organize phases; run arrange after reshaping.')
     lines.push('- Report live step progress with flow_step. Full playbook & ToS rules: cli/GUIDE.md.')
@@ -499,14 +501,14 @@ const TOOLS = [
   {
     name: 'flow_edit',
     description:
-      'Edit the Agent Flow workflow live: add/patch/remove steps (including editing subagent prompts, tasks, models, runners, preloadSkills, skills), link/unlink/edge wires, edit squad agents (role/prompt, model, runner, skills), arrange layout, or toggle auto mode.',
+      'Edit the Agent Flow workflow live: add/patch/remove steps (including editing subagent prompts, tasks, models, runners, preloadSkills, skills), link/unlink/edge wires, edit squad agents (role/prompt, model, runner, skills), arrange layout, toggle auto mode, or load/save a whole-workflow template.',
     inputSchema: {
       type: 'object',
       properties: {
         op: {
           type: 'object',
           description:
-            'Agent Flow operation object, e.g. { op: "patch", id: "review", set: { prompt: "...", runner: "codex" } }, { op: "add", kind: "subagent", x: 300, y: 0 }, { op: "squad-agent", action: "patch", squad: "core-team", index: 2, set: { role: "...", runner: "codex" } }, { op: "link", from: "a", to: "b", kind: "next" }, { op: "arrange" }, { op: "auto", on: true }.',
+            'Agent Flow operation object, e.g. { op: "patch", id: "review", set: { prompt: "...", runner: "codex" } }, { op: "add", kind: "subagent", x: 300, y: 0 }, { op: "squad-agent", action: "patch", squad: "core-team", index: 2, set: { role: "...", runner: "codex" } }, { op: "link", from: "a", to: "b", kind: "next" }, { op: "arrange" }, { op: "auto", on: true }, { op: "template", action: "apply", id: "bug-fix" } (load a whole-workflow template; action "save" with title and use saves the chart as one).',
         },
         chat: { type: 'string', description: 'Optional chat id; defaults to the active viewed chat.' },
       },

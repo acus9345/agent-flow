@@ -1,5 +1,5 @@
 import type { AgentRunner, Flow, FlowNode, LoopLimit, Squad } from '../types'
-import { advisorsOf, incoming, loopsOf, modelPhrase, ordered, payloadText, reportsOf, runnerLabel, squadOf, stepList, stepNumbers, teamOf } from './flow.ts'
+import { advisorsOf, incoming, loopsOf, modelPhrase, ordered, payloadText, reportsOf, runnerLabel, squadOf, stepList, stepNumbers, teamOf, templateList } from './flow.ts'
 
 export const AGENT_PREFIX = 'agent-flow:'
 export const STEP_TOOL = 'mcp__agent-flow__flow_step' as const
@@ -412,9 +412,13 @@ function autoText(flow: Flow, tools: AutoTools): string {
   const modelRoster = extras.length > 0
     ? `session models (${ownList}) AND enabled cross-agent models (${extras.join(', ')} — pair each with --runner <runtime>)`
     : `all models in this session's model selector (${ownList}; plus any cross-agent models enabled in Settings → Models, paired with --runner <runtime>)`
+  const templates = templateList(flow).map(t => `   - \`${t.id}\` "${t.title}" (${t.steps} step${t.steps === 1 ? '' : 's'}): ${t.use || 'no description'}`).join('\n')
   return `Auto mode is ON. ${empty ? 'The chart is empty: you MUST design and build the workflow on the chart BEFORE starting work.' : 'The steps below are only a starting draft — you MUST actively reshape the chart to fit this task BEFORE executing, and keep updating the chart live whenever the plan changes.'} Do NOT ignore the canvas, do NOT run a mismatched default workflow, and do NOT leave generic placeholder prompts on agents.
 
 Shape the workflow first (read ${tools.guide} before your first CLI call; run as \`${tools.cli} <command>\`):
+0. **Start from the closest template.** Decide what kind of task this is, then load the template that fits (\`template use <id>\`), unless the chart already fits it. Templates replace only the steps and wires; squads and settings stay. Then adapt it: rewrite each step's task for this task, and add, remove or rewire steps where the task needs it. When none fits, build from the chart as it is.
+${templates}
+   When you build a workflow for a kind of task no template covers and it works well, save it for next time: \`template save "<name>" --use "<the kind of task it fits>"\`.
 1. **Fit the chart to the task, and keep it readable:**
    - Size it to the job: a small change can be one or two steps; a big one gets a team, a test step and a reviewer. Use a step kind, wire type or block only where it helps this task, never all of them for their own sake. Short plain titles; the detail goes in \`--task\` / \`--prompt\`.
    - Add, convert, edit, or remove steps (\`add\`, \`set\`, \`rm\`) with the kinds that fit (\`main\`, \`subagent\`, \`discussion\`, \`squad\`, \`shell\`, \`advisor\`, \`report\`).
