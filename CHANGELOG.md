@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.1.15] - 2026-12-08
+
+- Sidebar section arrows (Steps, Chats, Templates, Saved blocks) fold their section; folded sections stay folded (`server/editor.html`).
+- Hovering or focusing a template shows its workflow as a small flowchart: steps, branches, `if` wires and loops (`templateList` sends each template's shape, `hooks/flow.ts`).
+- A subagent can become a squad member: right-click it (in Subagents or on its card) and pick a squad or a new squad, or drag it onto Squad in the sidebar and click a squad, a member, + Add agent or +. Its step becomes that squad's step with the same place, wires and task. The squad change and the step change are one op (`step` on `squad` / `squad-agent` add). `HOST_VERSION` 21.
+- `af unlink` with no kind flag removes the one wire between two steps whatever its kind, and fails when there is none or several.
+
 ## [0.1.14] - 2026-12-07
 
 - Settings pages drop their intro paragraphs and helper lines; Discover cards show a title and one short line (`server/editor.html`, `cli/discover-skills.json`). A session running this version takes over the editor from sessions running older code, so the new skill lists, Discover and templates show up (`hooks/register.tsx`).

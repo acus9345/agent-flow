@@ -540,3 +540,30 @@ test('an advisor is not a step: steps wired to it may ask its agents, when the w
   expect(review && advisorsOf(flow, review).map(a => [a.advisor.id, a.when])).toEqual([[id, 'they are blocked']])
   expect(talkLines('ADVISE CTO: who changed cli.ts?')).toEqual([{ kind: 'ask', to: 'CTO', text: 'who changed cli.ts?' }])
 })
+
+test('a subagent joins a squad as a member, or a new squad of its own, its step and wires kept', async () => {
+  let flow = applyOp(defaultFlow(), { op: 'add', kind: 'subagent', x: 0, y: 900 }).flow
+  const sub = flow.nodes.find(n => n.kind === 'subagent' && n.x === 0 && n.y === 900)
+  if (sub === undefined) throw new Error('no subagent')
+  flow = applyOp(flow, { op: 'link', from: 'write', to: sub.id, kind: 'next' }).flow
+  const squad = flow.squads[0]
+  if (squad === undefined) throw new Error('no squad')
+  // A whole-squad step of that squad keeps the team it had.
+  const whole = applyOp(flow, { op: 'add', kind: 'squad', x: 0, y: 1200 })
+  flow = applyOp(whole.flow, { op: 'patch', id: whole.added ?? '', set: { squad: squad.id, members: [] } }).flow
+  const was = squad.agents.length
+  const joined = applyOp(flow, { op: 'squad-agent', action: 'add', squad: squad.id, index: -1, set: { name: 'Checker', model: 'haiku' }, step: sub.id }).flow
+  const step = joined.nodes.find(n => n.id === sub.id)
+  expect([step?.kind, step?.squad, step?.members]).toEqual(['squad', squad.id, [was]])
+  expect(joined.squads[0]?.agents[was]?.name).toBe('Checker')
+  expect(joined.nodes.find(n => n.id === whole.added)?.members).toEqual(squad.agents.map((_, i) => i))
+  expect(joined.edges.some(e => e.from === 'write' && e.to === sub.id)).toBe(true)
+  // A new squad made for it, with the id the editor asked for.
+  const made = applyOp(flow, { op: 'squad', action: 'add', id: '', set: { id: 'checker-team', name: 'Checker team', agents: [{ name: 'Checker', model: 'haiku' }] }, step: sub.id }).flow
+  expect(made.squads.at(-1)?.agents.map(a => a.name)).toEqual(['Checker'])
+  expect(made.nodes.find(n => n.id === sub.id)?.squad).toBe('checker-team')
+  // A full squad takes no one, and the step stays a subagent.
+  const full = { ...flow, squads: flow.squads.map((q, i) => (i === 0 ? { ...q, agents: Array.from({ length: 8 }, (_, j) => ({ name: `A${j}`, model: 'sonnet', role: '', readOnly: true, effort: '' as const })) } : q)) }
+  const refused = applyOp(full, { op: 'squad-agent', action: 'add', squad: squad.id, index: -1, set: { name: 'Checker' }, step: sub.id }).flow
+  expect(refused.nodes.find(n => n.id === sub.id)?.kind).toBe('subagent')
+})

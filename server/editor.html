@@ -363,6 +363,14 @@
     gap: 4px;
   }
   .side-head h4 svg { width: 10px; height: 10px; opacity: 0.7; }
+  /* The section name and its arrow fold the section away (Rule 23: stateful chevron, 24px target). */
+  .side-head .side-fold { width: auto; height: auto; min-height: 24px; margin: 0 0 0 -6px; padding: 0 6px; display: inline-flex; align-items: center; gap: 4px; font: inherit; color: inherit; border-radius: 6px; }
+  .side-head .side-fold:hover { color: var(--text); }
+  .side-head .side-fold svg { transition: transform 160ms ease; }
+  .side-head .side-fold[aria-expanded="false"] svg { transform: rotate(-90deg); }
+  .sec-folded { display: none !important; }
+  @media (prefers-reduced-motion: reduce) { .side-head .side-fold svg { transition: none; } }
+  @media (pointer: coarse) { .side-head .side-fold { min-height: 44px; } }
   .side-head button { width: 24px; height: 24px; padding: 0; display: grid; place-items: center; font-size: 15px; margin-left: auto; color: var(--muted); }
   .side-sep { height: 1px; background: #292929; margin: 8px 14px 2px; }
   .side-sub, .sub-empty, .chat-empty { padding: 4px 18px 8px; color: var(--dim); font-size: 12px; line-height: 1.45; }
@@ -472,6 +480,20 @@
   #libList .av { background: #2c2c2c; color: var(--claude); }
   #tplList { padding: 0 8px 4px; display: flex; flex-direction: column; gap: 2px; }
   #tplList .av { background: #2c2c2c; color: var(--claude); }
+  /* A template's workflow, drawn small beside the sidebar while its row is hovered or focused. */
+  #tplPeek { position: fixed; z-index: 31; display: none; pointer-events: none; max-width: min(560px, calc(100vw - 16px)); padding: 10px 12px 12px; background: #232323; border: 1px solid var(--line-2); border-radius: 12px; box-shadow: 0 14px 36px rgba(0, 0, 0, 0.52); }
+  #tplPeek .tp-title { font-size: 13px; color: var(--text); }
+  #tplPeek .tp-use { margin: 2px 0 8px; font-size: 12px; line-height: 1.45; color: var(--muted); }
+  #tplPeek svg { display: block; max-width: 100%; height: auto; }
+  #tplPeek .tp-more { margin-top: 6px; font-size: 11.5px; color: var(--dim); }
+  /* A subagent being moved into a squad: the squads list takes it. */
+  #sqPlace { display: none; margin: 0 8px 6px; padding: 8px 10px; border-radius: 8px; background: var(--claude-soft); color: var(--text); font-size: 12px; line-height: 1.45; }
+  #listpop.placing #sqPlace { display: flex; align-items: start; gap: 8px; }
+  #sqPlace span { flex: 1; min-width: 0; }
+  #sqPlace button { flex: none; min-height: 24px; padding: 0 8px; font-size: 12px; }
+  #listpop.placing .sq-head, #listpop.placing .sq-body .ag, #listpop.placing .sq-addag, #listpop.placing #sqAdd { cursor: pointer; }
+  #listpop .sq.drop-into, #listpop #sqAdd.drop-into { box-shadow: inset 0 0 0 2px var(--claude); border-radius: 8px; }
+  .blk.drop-into { box-shadow: inset 0 0 0 2px var(--claude); }
 
   /* Sidebar Footer (like Claude Desktop's user/settings bar at bottom-left) */
   .side-foot {
@@ -1499,23 +1521,23 @@
   </div>
   <aside id="side">
     <div class="side-scroll">
-      <div class="side-head"><h4>Steps <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2.5 4l2.5 2.5L7.5 4"/></svg></h4></div>
+      <div class="side-head"><h4><button type="button" class="flat side-fold" data-fold="palette" aria-controls="palette" aria-expanded="true">Steps <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2.5 4l2.5 2.5L7.5 4"/></svg></button></h4></div>
       <div class="palette" id="palette"></div>
       <div class="side-sep"></div>
-      <div class="side-head"><h4>Chats <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2.5 4l2.5 2.5L7.5 4"/></svg></h4></div>
+      <div class="side-head"><h4><button type="button" class="flat side-fold" data-fold="chatList" aria-controls="chatList" aria-expanded="true">Chats <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2.5 4l2.5 2.5L7.5 4"/></svg></button></h4></div>
       <div id="chatList"></div>
       <div class="side-sep"></div>
-      <div class="side-head"><h4>Templates <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2.5 4l2.5 2.5L7.5 4"/></svg></h4><button class="flat" id="tplSave" title="Save this chart as a template" aria-label="Save this chart as a template">+</button></div>
+      <div class="side-head"><h4><button type="button" class="flat side-fold" data-fold="tplList" aria-controls="tplList" aria-expanded="true">Templates <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2.5 4l2.5 2.5L7.5 4"/></svg></button></h4><button class="flat" id="tplSave" title="Save this chart as a template" aria-label="Save this chart as a template">+</button></div>
       <div id="tplList"></div>
       <div class="side-sep"></div>
-      <div class="side-head"><h4>Saved blocks <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2.5 4l2.5 2.5L7.5 4"/></svg></h4></div>
+      <div class="side-head"><h4><button type="button" class="flat side-fold" data-fold="libList" aria-controls="libList" aria-expanded="true">Saved blocks <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2.5 4l2.5 2.5L7.5 4"/></svg></button></h4></div>
       <div id="libList"></div>
     </div>
     <div class="side-foot"><button class="flat navrow" id="sideSettings" title="Settings and help"><span class="sf-av"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></span><span>Settings</span><span class="sf-sub">· Agent Flow</span><svg class="sf-chev" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2.5 4l2.5 2.5L7.5 4"/></svg></button></div>
   </aside>
   <div id="modepop" role="menu"></div>
   <div id="listpop">
-    <div id="sqPane"><div class="side-head"><h4>Squads</h4><button class="flat" id="sqAdd" title="New squad">+</button></div><div id="sqList"></div></div>
+    <div id="sqPane"><div class="side-head"><h4>Squads</h4><button class="flat" id="sqAdd" title="New squad">+</button></div><div id="sqPlace" role="status"><span></span><button type="button" id="sqPlaceCancel">Cancel</button></div><div id="sqList"></div></div>
     <div id="subPane"><div class="side-head"><h4>Subagents</h4><button class="flat" id="subAdd" title="New subagent">+</button></div><div class="sub-note">Each chat has its own.</div><div id="subList"></div></div>
   </div>
   <div id="view">
@@ -3011,6 +3033,7 @@ function squadCard(q) {
   head.querySelector('.sq-n').textContent = q.agents.length
   head.addEventListener('click', e => {
     if (e.target.closest('.sq-more') || e.target.closest('input')) return
+    if (placing) { moveSubToSquad(placing, q.id); return }
     if (openSq.has(q.id)) openSq.delete(q.id); else openSq.add(q.id)
     saveOpen(); renderSide()
   })
@@ -3049,7 +3072,7 @@ function squadCard(q) {
     row.draggable = true
     row.addEventListener('dragstart', e => dragAgents(e, q.id, i))
     row.querySelector('.av').addEventListener('click', e => { e.stopPropagation(); togglePick(q.id, i) })
-    row.addEventListener('click', () => { selAg = isSel ? null : { sq: q.id, i }; renderSide() })
+    row.addEventListener('click', () => { if (placing) { moveSubToSquad(placing, q.id); return } selAg = isSel ? null : { sq: q.id, i }; renderSide() })
     body.appendChild(row)
     if (isSel) body.appendChild(agentEditor(q, a, i))
   })
@@ -3069,9 +3092,10 @@ function squadCard(q) {
   add.className = 'flat sq-addag'
   add.textContent = '+ Add agent'
   add.disabled = q.agents.length >= 8
-  add.addEventListener('click', () => addAgent(q))
+  add.addEventListener('click', () => (placing ? moveSubToSquad(placing, q.id) : addAgent(q)))
   body.appendChild(add)
   card.appendChild(body)
+  takesSub(card, id => moveSubToSquad(id, q.id))
   return card
 }
 
@@ -3408,8 +3432,10 @@ view.addEventListener('drop', e => {
   addSquadStep(d.sq, at, d.members)
 })
 
-// + offers a ready team or an empty squad.
+// + offers a ready team or an empty squad; while a subagent is being placed, a squad of its own.
+takesSub(el('sqAdd'), id => moveSubToSquad(id, ''))
 el('sqAdd').addEventListener('click', e => {
+  if (placing) { e.stopPropagation(); moveSubToSquad(placing, ''); return }
   const r = e.currentTarget.getBoundingClientRect()
   openMenu([
     ...(((S && S.squadTemplates) || []).map(t => [t.label, () => sqSend({ op: 'squad', action: 'add', set: { template: t.id } })])),
@@ -3481,6 +3507,7 @@ const BLOCKS = [
 for (const [kind, label, color] of BLOCKS) {
   const b = document.createElement('div')
   b.className = 'blk'
+  b.dataset.kind = kind
   b.draggable = true
   b.title = kind === 'messages' ? 'Messages between agents in the run'
     : kind === 'main' ? 'Drag onto the canvas for a main-agent step, or onto any card to add the main agent'
@@ -3495,13 +3522,32 @@ for (const [kind, label, color] of BLOCKS) {
     e.dataTransfer.effectAllowed = 'copy'
   })
   b.addEventListener('click', () => (kind === 'squad' || kind === 'subagent' ? openList(kind, b) : kind === 'messages' ? toggleConvo() : addStepAt(kind)))
+  if (kind === 'squad') {
+    // A subagent dragged here from the Subagents list: the squads show, to drop it on
+    // one; dropped here, they open to pick one.
+    b.addEventListener('dragover', e => {
+      if (![...e.dataTransfer.types].includes('text/x-sub')) return
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'move'
+      b.classList.add('drop-into')
+      if (el('listpop').style.display === 'block' && el('sqPane').hidden) { el('sqPane').hidden = false; renderSide() }
+    })
+    b.addEventListener('dragleave', () => b.classList.remove('drop-into'))
+    b.addEventListener('drop', e => {
+      b.classList.remove('drop-into')
+      const id = e.dataTransfer.getData('text/x-sub')
+      if (!id) return
+      e.preventDefault()
+      startPlacing(id)
+    })
+  }
   el('palette').appendChild(b)
 }
 
 // Squads (shared by every chat) and this chat's subagents, in a popup beside the sidebar.
-function openList(which, anchor) {
+function openList(which, anchor, keep) {
   const box = el('listpop')
-  if (box.style.display === 'block' && box.dataset.which === which) return closeList()
+  if (box.style.display === 'block' && box.dataset.which === which && !keep) return closeList()
   box.dataset.which = which
   el('sqPane').hidden = which !== 'squad'
   el('subPane').hidden = which !== 'subagent'
@@ -3511,7 +3557,7 @@ function openList(which, anchor) {
   box.style.left = (side.right + 8) + 'px'
   box.style.top = Math.max(8, Math.min(r.top, innerHeight - box.offsetHeight - 8)) + 'px'
 }
-function closeList() { el('listpop').style.display = 'none' }
+function closeList() { el('listpop').style.display = 'none'; stopPlacing() }
 document.addEventListener('pointerdown', e => {
   const box = el('listpop')
   if (box.style.display !== 'block' || box.contains(e.target) || e.target.closest('.blk') || el('menu').contains(e.target) || (el('ask') && el('ask').contains(e.target))) return
@@ -4069,7 +4115,7 @@ function renderSubs() {
     row.querySelector('.ag-name').textContent = n.title
     const rTag = n.runner && n.runner !== 'claude' ? runnerShort(n.runner) + ' · ' : ''
     row.querySelector('.ag-model').textContent = rTag + n.model + (n.effort ? ' · ' + n.effort : '')
-    row.title = (n.prompt || n.task || '').slice(0, 300) + '\n\nClick to edit it and show its step.'
+    row.title = (n.prompt || n.task || '').slice(0, 300) + '\n\nClick to edit it and show its step. Right-click, or drag it onto Squad, to make it a squad member.'
     const mem = row.querySelector('.ag-mem')
     mem.checked = n.shareMemory !== false
     mem.classList.toggle('off', !on)
@@ -4077,6 +4123,9 @@ function renderSubs() {
     mem.addEventListener('click', e => e.stopPropagation())
     mem.addEventListener('change', () => patch(n.id, { shareMemory: mem.checked }))
     row.addEventListener('click', () => { openSub = open ? null : n.id; selected = n.id; render(); revealNode(n.id, true) })
+    row.draggable = true
+    row.addEventListener('dragstart', e => { e.dataTransfer.setData('text/x-sub', n.id); e.dataTransfer.effectAllowed = 'move' })
+    row.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); openMenu(squadMenuFor(n), e.clientX, e.clientY, false) })
     list.appendChild(row)
     if (open) list.appendChild(subEditor(n))
   }
@@ -5846,7 +5895,10 @@ view.addEventListener('pointermove', e => {
     }
     showGuides(gx, gy)
     drag.moved = true
-    el('side').classList.toggle('drop-del', overSide(e))
+    const toSq = n.kind === 'subagent' ? overSquadBtn(e) : null
+    for (const b of document.querySelectorAll('.blk.drop-into')) if (b !== toSq) b.classList.remove('drop-into')
+    if (toSq) toSq.classList.add('drop-into')
+    el('side').classList.toggle('drop-del', !toSq && overSide(e))
     renderNodes()
     renderWires()
   } else if (drag.kind === 'link') {
@@ -5879,6 +5931,16 @@ view.addEventListener('pointerup', e => {
     return
   }
   el('side').classList.remove('drop-del')
+  for (const b of document.querySelectorAll('.blk.drop-into')) b.classList.remove('drop-into')
+  // A subagent card dropped on the Squad button: it goes back, and the squads open to take it.
+  if (d.kind === 'node' && d.moved && overSquadBtn(e) && byId(d.id) && byId(d.id).kind === 'subagent') {
+    const n = byId(d.id)
+    n.x = d.ox; n.y = d.oy
+    showGuides(null, null)
+    render()
+    startPlacing(n.id)
+    return
+  }
   if ((d.kind === 'group' && !d.block) || d.kind === 'node') {
     // Dropped on the sidebar: the cards are deleted (from where they were, so Ctrl+Z puts them back there).
     if (d.moved && overSide(e)) {
@@ -6106,6 +6168,7 @@ view.addEventListener('contextmenu', e => {
        ['Full record', () => openTrace(box.dataset.id)],
        ['Rename', () => startRename(box.dataset.id)],
        ['Edit prompt…', () => openModal(box.dataset.id)],
+       ...(byId(box.dataset.id) && byId(box.dataset.id).kind === 'subagent' ? [['Make it a squad member…', () => openMenu(squadMenuFor(byId(box.dataset.id)), e.clientX, e.clientY, false)]] : []),
        ['Design prompt', () => design(box.dataset.id)],
        ['Collapse / expand', () => { const n = byId(box.dataset.id); if (n) patch(n.id, { collapsed: !n.collapsed }) }],
        ['Turn on / off', () => { const n = byId(box.dataset.id); if (n) patch(n.id, { enabled: !n.enabled }) }],
@@ -6273,21 +6336,30 @@ function renderTemplates() {
   const list = el('tplList')
   if (!list) return
   const all = templatesOf()
-  const key = all.map(t => t.id + ':' + t.title + ':' + t.steps + ':' + t.use).join('|')
+  const key = all.map(t => t.id + ':' + t.title + ':' + t.steps + ':' + t.use + ':' + JSON.stringify(t.shape || '')).join('|')
   if (list.dataset.key === key) return
   list.dataset.key = key
+  hidePeek()
   list.textContent = ''
   for (const t of all) {
     const row = document.createElement('div')
     row.className = 'ag lib'
-    row.title = (t.use || t.title) + "\n\nClick to load it as this chat's chart."
+    row.tabIndex = 0
+    row.setAttribute('role', 'button')
+    row.setAttribute('aria-label', `${t.title}: ${t.use || ''} Press Enter to load it as this chat's chart.`)
     row.innerHTML = '<span class="av"></span><span class="ag-name"></span><span class="ag-model"></span><button class="flat sq-more" title="More" aria-label="More"><svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg></button>'
     row.querySelector('.av').innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.5" y="6" width="4" height="4" rx="1"/><rect x="10.5" y="2.5" width="4" height="4" rx="1"/><rect x="10.5" y="9.5" width="4" height="4" rx="1"/><path d="M5.5 8h2.5M8 4.5v7M8 4.5h2.5M8 11.5h2.5"/></svg>'
     row.querySelector('.ag-name').textContent = t.title
     row.querySelector('.ag-model').textContent = t.steps + (t.steps === 1 ? ' step' : ' steps')
-    row.addEventListener('click', e => { if (!e.target.closest('.sq-more')) useTemplate(t) })
+    row.addEventListener('click', e => { if (!e.target.closest('.sq-more')) { hidePeek(); useTemplate(t) } })
+    row.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target === row) { e.preventDefault(); hidePeek(); useTemplate(t) } })
+    row.addEventListener('pointerenter', () => peekLater(t, row))
+    row.addEventListener('pointerleave', hidePeek)
+    row.addEventListener('focus', () => showPeek(t, row))
+    row.addEventListener('blur', hidePeek)
     row.querySelector('.sq-more').addEventListener('click', e => {
       e.stopPropagation()
+      hidePeek()
       const r = e.currentTarget.getBoundingClientRect()
       const items = [['Load as this chart', () => useTemplate(t)]]
       if (!t.builtIn) {
@@ -6320,6 +6392,238 @@ async function saveTemplate() {
   toast(`Saved template ${title.trim()}`)
 }
 el('tplSave').addEventListener('click', saveTemplate)
+
+// A template's workflow, drawn beside the sidebar: its steps in run order from left to
+// right, branches stacked, "if" wires dashed and named, loops curving back underneath.
+const peekEl = document.createElement('div')
+peekEl.id = 'tplPeek'
+peekEl.setAttribute('role', 'tooltip')
+document.body.appendChild(peekEl)
+let peekTimer = 0
+function peekLater(t, row) { clearTimeout(peekTimer); peekTimer = setTimeout(() => showPeek(t, row), 180) }
+function hidePeek() { clearTimeout(peekTimer); peekEl.style.display = 'none' }
+document.addEventListener('keydown', e => { if (e.key === 'Escape') hidePeek() })
+function showPeek(t, row) {
+  clearTimeout(peekTimer)
+  peekEl.textContent = ''
+  const title = document.createElement('div'); title.className = 'tp-title'; title.textContent = t.title
+  const use = document.createElement('div'); use.className = 'tp-use'; use.textContent = t.use || ''
+  peekEl.append(title, use)
+  const shape = t.shape && Array.isArray(t.shape.nodes) ? t.shape : null
+  if (shape) {
+    const { svg, aside } = templateChart(shape)
+    peekEl.appendChild(svg)
+    if (aside) { const m = document.createElement('div'); m.className = 'tp-more'; m.textContent = aside; peekEl.appendChild(m) }
+  }
+  peekEl.style.display = 'block'
+  const r = row.getBoundingClientRect(), side = el('side').getBoundingClientRect()
+  peekEl.style.left = Math.min(side.right + 8, innerWidth - peekEl.offsetWidth - 8) + 'px'
+  peekEl.style.top = Math.max(8, Math.min(r.top - 8, innerHeight - peekEl.offsetHeight - 8)) + 'px'
+}
+function shortWhen(w) {
+  if (!w) return ''
+  if (/\bFAIL\b/.test(w)) return 'if FAIL'
+  if (/\bPASS\b/.test(w)) return 'if PASS'
+  if (/^always$/i.test(w.trim())) return ''
+  return w.length > 14 ? 'if …' : 'if ' + w.replace(/^if\s+/i, '')
+}
+function templateChart(shape) {
+  const NS = 'http://www.w3.org/2000/svg'
+  const mk = (tag, attrs, text) => {
+    const x = document.createElementNS(NS, tag)
+    for (const [k, v] of Object.entries(attrs)) x.setAttribute(k, String(v))
+    if (text !== undefined) x.textContent = text
+    return x
+  }
+  const steps = shape.nodes.filter(n => n.kind !== 'advisor' && n.kind !== 'report')
+  const others = shape.nodes.length - steps.length
+  const ids = new Set(steps.map(n => n.id))
+  const wires = shape.edges.filter(e => ids.has(e.from) && ids.has(e.to) && (e.kind === 'next' || e.kind === 'loop'))
+  // Column: the longest run of "next" wires that leads to the step.
+  const col = Object.fromEntries(steps.map(n => [n.id, 0]))
+  const fwd = wires.filter(e => e.kind === 'next')
+  for (let pass = 0; pass < steps.length; pass += 1) {
+    let changed = false
+    for (const e of fwd) if (col[e.to] < col[e.from] + 1 && col[e.from] + 1 < steps.length) { col[e.to] = col[e.from] + 1; changed = true }
+    if (!changed) break
+  }
+  const cols = []
+  for (const n of steps) (cols[col[n.id]] = cols[col[n.id]] || []).push(n)
+  const W = 108, H = 28, GX = 42, GY = 12, P = 6, LANE = 18
+  const rows = Math.max(1, ...cols.map(c => (c ? c.length : 0)))
+  const back = wires.filter(e => e.kind === 'loop' || col[e.to] <= col[e.from])
+  const width = P * 2 + cols.length * W + Math.max(0, cols.length - 1) * GX
+  const height = P * 2 + rows * H + (rows - 1) * GY + (back.length ? back.length * LANE + 8 : 0)
+  const pos = {}
+  cols.forEach((c, i) => {
+    if (!c) return
+    const off = ((rows - c.length) * (H + GY)) / 2
+    c.forEach((n, j) => { pos[n.id] = { x: P + i * (W + GX), y: P + off + j * (H + GY) } })
+  })
+  const svg = mk('svg', { viewBox: `0 0 ${width} ${height}`, width, height, 'aria-hidden': 'true' })
+  const defs = mk('defs', {})
+  const marker = mk('marker', { id: 'tpArrow', viewBox: '0 0 8 8', refX: 7, refY: 4, markerWidth: 6, markerHeight: 6, orient: 'auto-start-reverse' })
+  marker.appendChild(mk('path', { d: 'M1 1 7 4 1 7', fill: 'none', stroke: '#8a8a8f', 'stroke-width': 1.3, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }))
+  defs.appendChild(marker)
+  svg.appendChild(defs)
+  const label = (x, y, text) => { if (text) svg.appendChild(mk('text', { x, y, 'text-anchor': 'middle', 'font-size': 9, fill: '#a3a3a8' }, text)) }
+  const bottom = P + rows * H + (rows - 1) * GY
+  let lane = 0
+  for (const e of wires) {
+    const a = pos[e.from], b = pos[e.to]
+    if (!a || !b) continue
+    const dashed = e.kind === 'loop' || !!shortWhen(e.when)
+    const style = { fill: 'none', stroke: '#8a8a8f', 'stroke-width': 1.2, 'marker-end': 'url(#tpArrow)', ...(dashed ? { 'stroke-dasharray': '3 3' } : {}) }
+    if (back.includes(e)) {
+      // Back to an earlier step: under the cards and up into the step it repeats.
+      const x1 = a.x + W / 2 - 8, x2 = b.x + W / 2 + 8, y = bottom + 14 + lane * LANE
+      lane += 1
+      svg.appendChild(mk('path', { ...style, d: `M${x1} ${a.y + H} C${x1} ${y}, ${x2} ${y}, ${x2} ${b.y + H + 1}` }))
+      label((x1 + x2) / 2, bottom * 0.25 + y * 0.75 + 10, e.kind === 'loop' ? 'loop' + (shortWhen(e.when) ? ' ' + shortWhen(e.when) : '') : shortWhen(e.when))
+    } else {
+      const x1 = a.x + W, y1 = a.y + H / 2, x2 = b.x - 1, y2 = b.y + H / 2, mx = (x1 + x2) / 2
+      svg.appendChild(mk('path', { ...style, d: `M${x1} ${y1} C${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}` }))
+      label(mx, Math.min(y1, y2) - 3 + (y1 === y2 ? 0 : (Math.abs(y2 - y1) / 2)), shortWhen(e.when))
+    }
+  }
+  const colorOf = k => (BLOCKS.find(b => b[0] === k) || [])[2] || '#9a9aa0'
+  for (const n of steps) {
+    const p = pos[n.id]
+    if (!p) continue
+    svg.appendChild(mk('rect', { x: p.x, y: p.y, width: W, height: H, rx: 6, fill: '#2a2a2a', stroke: '#3d3d3d' }))
+    svg.appendChild(mk('rect', { x: p.x, y: p.y + 6, width: 3, height: H - 12, rx: 1.5, fill: colorOf(n.kind) }))
+    const t = n.title.length > 17 ? n.title.slice(0, 16) + '…' : n.title
+    const tx = mk('text', { x: p.x + 10, y: p.y + H / 2 + 3.5, 'font-size': 10.5, fill: '#e6e6e8' }, t)
+    tx.appendChild(mk('title', {}, n.title))
+    svg.appendChild(tx)
+  }
+  const aside = others ? `Also ${others} ${others === 1 ? 'card' : 'cards'} that steps can ask or report to.` : ''
+  return { svg, aside }
+}
+
+// ------------------------------------------------ subagents into squads
+// A subagent can become a squad member: its step turns into a squad step that this
+// member runs, so the step keeps its place, wires and task. Right-click it for the
+// squads, or drag it onto Squad in the sidebar and drop it on a squad there.
+let placing = null      // the subagent step being moved, while the squads list waits for a pick
+function squadMenuFor(n) {
+  if (!n) return []
+  return [
+    ...squads().map(q => [`Join ${q.name}${q.agents.length >= 8 ? ' (full)' : ''}`, () => moveSubToSquad(n.id, q.id)]),
+    ['New squad for it', () => moveSubToSquad(n.id, '')],
+    ['Choose in Squads…', () => startPlacing(n.id)],
+  ]
+}
+function startPlacing(id) {
+  const n = byId(id)
+  if (!n || n.kind !== 'subagent') return
+  placing = id
+  el('sqPlace').querySelector('span').textContent = `Where should "${n.title}" go? Click a squad or one of its members to join it, or + for a new squad.`
+  const box = el('listpop')
+  box.classList.add('placing')
+  openList('squad', document.querySelector('.blk[data-kind=squad]') || el('side'), true)
+}
+function stopPlacing() {
+  if (!placing) return
+  placing = null
+  el('listpop').classList.remove('placing')
+  renderSide()
+}
+el('sqPlaceCancel').addEventListener('click', stopPlacing)
+const overSquadBtn = e => { const t = document.elementFromPoint(e.clientX, e.clientY); return (t && t.closest('.blk[data-kind=squad]')) || null }
+// An element of the squads list that takes a subagent dragged onto it.
+function takesSub(node, onDrop) {
+  node.addEventListener('dragover', e => {
+    if (![...e.dataTransfer.types].includes('text/x-sub')) return
+    e.preventDefault()
+    e.stopPropagation()
+    e.dataTransfer.dropEffect = 'move'
+    node.classList.add('drop-into')
+  })
+  node.addEventListener('dragleave', e => { if (!node.contains(e.relatedTarget)) node.classList.remove('drop-into') })
+  node.addEventListener('drop', e => {
+    node.classList.remove('drop-into')
+    const id = e.dataTransfer.getData('text/x-sub')
+    if (!id) return
+    e.preventDefault()
+    e.stopPropagation()
+    onDrop(id)
+  })
+}
+function agentFromSub(n, taken) {
+  const base = (n.title || 'Agent').trim().slice(0, 40) || 'Agent'
+  let name = base
+  for (let i = 2; taken.some(a => a.name === name); i += 1) name = `${base.slice(0, 36)} ${i}`
+  return {
+    name,
+    model: n.model || 'sonnet',
+    role: (n.prompt || '').slice(0, 2000),
+    readOnly: !!n.readOnly,
+    effort: n.effort || '',
+    ...(n.runner && n.runner !== 'claude' ? { runner: n.runner } : {}),
+    ...(n.shareMemory === false ? { shareMemory: false } : {}),
+    ...(typeof n.preloadSkills === 'boolean' ? { preloadSkills: n.preloadSkills } : {}),
+    ...(Array.isArray(n.skills) ? { skills: [...n.skills] } : {}),
+  }
+}
+// qid '' makes a squad of its own for it. The mod adds the agent and turns the step into
+// the squad's step in one go, with the squad's real id and the agent's real place in it.
+function moveSubToSquad(id, qid) {
+  const n = byId(id)
+  if (!n || n.kind !== 'subagent') { stopPlacing(); return }
+  let op, sid, members, said
+  if (!qid) {
+    if (squads().length >= 12) { toast('There can be up to 12 squads: delete one first'); return }
+    const agent = agentFromSub(n, [])
+    const name = `${agent.name} team`.slice(0, 60)
+    const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '') || 'squad'
+    sid = base
+    for (let i = 2; squads().some(q => q.id === sid); i += 1) sid = `${base}-${i}`
+    flow.squads = [...squads(), { id: sid, name, leader: 0, agents: [agent] }]
+    op = { op: 'squad', action: 'add', set: { id: sid, name, agents: [agent] }, step: n.id }
+    members = []
+    said = `${agent.name} is now in a new squad, ${name}`
+  } else {
+    const q = squads().find(x => x.id === qid)
+    if (!q) { stopPlacing(); return }
+    if (q.agents.length >= 8) { toast(`${q.name} is full: a squad holds up to 8 agents`); return }
+    const agent = agentFromSub(n, q.agents)
+    for (const m of flow.nodes) if (m.kind === 'squad' && m.squad === q.id && !(m.members && m.members.length)) m.members = q.agents.map((_, i) => i)
+    members = [q.agents.length]
+    q.agents.push({ ...agent })
+    sid = q.id
+    op = { op: 'squad-agent', action: 'add', squad: q.id, set: agent, step: n.id }
+    said = `${agent.name} joined ${q.name}`
+  }
+  Object.assign(n, { kind: 'squad', squad: sid, members })
+  if (openSub === n.id) openSub = null
+  openSq.add(sid); saveOpen()
+  placing = null
+  el('listpop').classList.remove('placing')
+  render(); renderSide(); renderSubs()
+  send(op)
+  toast(said)
+}
+
+// ------------------------------------------------------------ sidebar sections
+// A section's name and arrow fold it away; the folded ones stay folded next time.
+let foldedSecs = new Set()
+try { foldedSecs = new Set(JSON.parse(localStorage.getItem('af-side-fold') || '[]')) } catch {}
+function applyFold(btn) {
+  const shut = foldedSecs.has(btn.dataset.fold)
+  btn.setAttribute('aria-expanded', String(!shut))
+  btn.title = (shut ? 'Show ' : 'Hide ') + btn.textContent.trim()
+  const sec = el(btn.dataset.fold)
+  if (sec) sec.classList.toggle('sec-folded', shut)
+}
+for (const btn of document.querySelectorAll('.side-fold')) {
+  applyFold(btn)
+  btn.addEventListener('click', () => {
+    if (foldedSecs.has(btn.dataset.fold)) foldedSecs.delete(btn.dataset.fold); else foldedSecs.add(btn.dataset.fold)
+    try { localStorage.setItem('af-side-fold', JSON.stringify([...foldedSecs])) } catch {}
+    applyFold(btn)
+  })
+}
 
 // ------------------------------------------------------------ saved blocks
 function renderLib() {

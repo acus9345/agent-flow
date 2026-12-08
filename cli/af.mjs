@@ -601,9 +601,13 @@ async function main() {
 
     case 'unlink': {
       const from = stepOf(flow, rest[0]), to = stepOf(flow, rest[1])
-      const kind = opt.loop ? 'loop' : opt.advise ? 'advise' : opt.report ? 'report' : 'next'
+      // With no kind given, the wire between the two steps, whatever its kind.
+      const found = (flow.edges || []).filter(e => e.from === from.id && e.to === to.id)
+      if (!opt.loop && !opt.advise && !opt.report && found.length > 1) fail(`[${from.id}] -> [${to.id}] has ${found.length} wires (${found.map(e => e.kind).join(', ')}): add --loop, --advise or --report to pick one.`)
+      const kind = opt.loop ? 'loop' : opt.advise ? 'advise' : opt.report ? 'report' : found.length === 1 ? found[0].kind : 'next'
+      if (!found.some(e => e.kind === kind)) fail(`No ${kind} wire from [${from.id}] to [${to.id}].`)
       await sendOp({ op: 'unlink', from: from.id, to: to.id, kind })
-      return console.log(`Unwired [${from.id}] -> [${to.id}].`)
+      return console.log(`Unwired [${from.id}] -> [${to.id}]${kind === 'next' ? '' : ` (${kind})`}.`)
     }
 
     case 'agents': {

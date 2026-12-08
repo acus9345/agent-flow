@@ -749,9 +749,25 @@ export function allTemplates(flow: Flow): FlowTemplate[] {
   return [...own, ...builtInTemplates().filter(b => !own.some(t => t.id === b.id))]
 }
 
+/** A template's steps and wires, as little as the editor needs to draw it. */
+export interface TemplateShape {
+  nodes: { id: string; title: string; kind: string }[]
+  edges: { from: string; to: string; kind: string; when: string }[]
+}
+
 /** What the editor and the prompt show of each template. */
-export function templateList(flow: Flow): { id: string; title: string; use: string; steps: number; builtIn: boolean }[] {
-  return allTemplates(flow).map(t => ({ id: t.id, title: t.title, use: t.use, steps: t.nodes.filter(n => n.kind !== 'advisor' && n.kind !== 'report').length, builtIn: t.builtIn === true }))
+export function templateList(flow: Flow): { id: string; title: string; use: string; steps: number; builtIn: boolean; shape: TemplateShape }[] {
+  return allTemplates(flow).map(t => ({
+    id: t.id,
+    title: t.title,
+    use: t.use,
+    steps: t.nodes.filter(n => n.kind !== 'advisor' && n.kind !== 'report').length,
+    builtIn: t.builtIn === true,
+    shape: {
+      nodes: t.nodes.map(n => ({ id: n.id, title: n.title, kind: n.kind })),
+      edges: t.edges.map(e => ({ from: e.from, to: e.to, kind: e.kind, when: e.when ?? '' })),
+    },
+  }))
 }
 
 /** Loads a template as the chart (the squads and settings stay), saves the chart as one, or edits or removes a saved one. */
@@ -983,8 +999,8 @@ export type FlowOp =
   | { op: 'extra-models'; models: string[] }
   | { op: 'disabled-models'; models: string[] }
   | { op: 'memory'; team?: boolean; subagents?: boolean }
-  | { op: 'squad'; action: 'add' | 'patch' | 'remove'; id: string; set: Record<string, unknown> }
-  | { op: 'squad-agent'; action: 'add' | 'patch' | 'remove' | 'lead'; squad: string; index: number; set: Record<string, unknown> }
+  | { op: 'squad'; action: 'add' | 'patch' | 'remove'; id: string; set: Record<string, unknown>; step?: string }
+  | { op: 'squad-agent'; action: 'add' | 'patch' | 'remove' | 'lead'; squad: string; index: number; set: Record<string, unknown>; step?: string }
   | { op: 'move-many'; moves: { id: string; x: number; y: number }[] }
   | { op: 'remove-many'; ids: string[] }
   | { op: 'block'; action: 'add' | 'rename' | 'ungroup' | 'leave' | 'join' | 'save'; id: string; title: string; nodes: string[] }
@@ -1067,11 +1083,11 @@ export function parseOp(raw: unknown): FlowOp | undefined {
       return { op: 'memory', ...(typeof raw.team === 'boolean' ? { team: raw.team } : {}), ...(typeof raw.subagents === 'boolean' ? { subagents: raw.subagents } : {}) }
     case 'squad': {
       const action = raw.action === 'add' || raw.action === 'remove' ? raw.action : 'patch'
-      return { op: 'squad', action, id: slug(id), set: isRecord(raw.set) ? raw.set : {} }
+      return { op: 'squad', action, id: slug(id), set: isRecord(raw.set) ? raw.set : {}, ...(typeof raw.step === 'string' && raw.step !== '' ? { step: raw.step.slice(0, 80) } : {}) }
     }
     case 'squad-agent': {
       const action = raw.action === 'add' || raw.action === 'remove' || raw.action === 'lead' ? raw.action : 'patch'
-      return { op: 'squad-agent', action, squad: slug(str(raw.squad, '')), index: Math.round(num(raw.index, -1)), set: isRecord(raw.set) ? raw.set : {} }
+      return { op: 'squad-agent', action, squad: slug(str(raw.squad, '')), index: Math.round(num(raw.index, -1)), set: isRecord(raw.set) ? raw.set : {}, ...(typeof raw.step === 'string' && raw.step !== '' ? { step: raw.step.slice(0, 80) } : {}) }
     }
     default:
       return undefined
@@ -1169,10 +1185,23 @@ export function applyOp(flow: Flow, op: FlowOp): { flow: Flow; added?: string } 
       const was = flow.memory ?? { team: false, subagents: false }
       return { flow: { ...flow, memory: { team: op.team ?? was.team, subagents: op.subagents ?? was.subagents } } }
     }
-    case 'squad':
-      return { flow: { ...flow, squads: squadOp(flow.squads, op) } }
+    case 'squad': {
+      const squads = squadOp(flow.squads, op)
+      // A subagent step given with a new squad becomes that squad's step, once the squad is made.
+      const made = op.action === 'add' && squads.length > flow.squads.length ? squads[squads.length - 1] : undefined
+      return { flow: stepJoins({ ...flow, squads }, op.step, made?.id, []) }
+    }
     case 'squad-agent': {
       const nextSquads = flow.squads.map(q => (q.id === op.squad ? agentOp(q, op) : q))
+      if (op.action === 'add' && op.step !== undefined) {
+        // A subagent step joining as the agent just added: it runs that agent alone, and the
+        // squad's whole-squad steps keep the team they had. Nothing changes if the squad was full.
+        const was = flow.squads.find(q => q.id === op.squad)
+        const now = nextSquads.find(q => q.id === op.squad)
+        if (was === undefined || now === undefined || now.agents.length <= was.agents.length) return { flow }
+        const kept = flow.nodes.map(n => (n.kind === 'squad' && n.squad === was.id && n.members.length === 0 ? nodeFields({ members: was.agents.map((_, i) => i) }, n) : n))
+        return { flow: stepJoins({ ...flow, nodes: kept, squads: nextSquads }, op.step, now.id, [now.agents.length - 1]) }
+      }
       if (op.action !== 'remove') return { flow: { ...flow, squads: nextSquads } }
       const target = flow.squads.find(q => q.id === op.squad)
       if (target === undefined || target.agents.length <= 1 || op.index < 0 || op.index >= target.agents.length) {
@@ -1294,6 +1323,13 @@ function nextSubagentName(flow: Flow): string {
   return `Subagent ${i}`
 }
 
+/** A subagent step turned into a step of the squad it joined, run by the given members (none: all). */
+function stepJoins(flow: Flow, step: string | undefined, squad: string | undefined, members: number[]): Flow {
+  if (step === undefined || squad === undefined) return flow
+  if (!flow.nodes.some(n => n.id === step && n.kind === 'subagent')) return flow
+  return { ...flow, nodes: flow.nodes.map(n => (n.id === step ? nodeFields({ kind: 'squad', squad, members }, n) : n)) }
+}
+
 function squadOp(squads: Squad[], op: Extract<FlowOp, { op: 'squad' }>): Squad[] {
   if (op.action === 'remove') return squads.filter(q => q.id !== op.id)
   if (op.action === 'patch') return squads.map(q => (q.id === op.id ? squadFrom({ ...op.set, id: q.id }, q) : q))
@@ -1308,13 +1344,19 @@ function squadOp(squads: Squad[], op: Extract<FlowOp, { op: 'squad' }>): Squad[]
     return [...squads, { ...made, id: tid, name: tid === made.id ? made.name : `${made.name} ${tid.slice(made.id.length + 1)}` }]
   }
   const name = str(op.set.name, '').trim().slice(0, 60) || 'New squad'
-  let id = slug(name) || 'squad'
+  // The editor may pick the id, so it can give the new squad a step at once.
+  const asked = slug(str(op.set.id, ''))
+  let id = asked !== '' && !taken.has(asked) ? asked : slug(name) || 'squad'
   for (let i = 2; taken.has(id); i += 1) id = `${slug(name) || 'squad'}-${i}`
+  // Agents given with it (a subagent moved into a squad of its own), or a lead and a builder.
+  const given = Array.isArray(op.set.agents)
+    ? op.set.agents.slice(0, MAX_SQUAD_AGENTS).map((a, i) => squadAgentFrom(a, i)).filter((a): a is SquadAgent => a !== undefined)
+    : []
   const fresh: Squad = {
     id,
     name,
     leader: 0,
-    agents: [
+    agents: given.length > 0 ? given : [
       { name: 'Lead', model: 'opus', role: 'Plans the work, splits it between the others, and reviews what they did.', readOnly: true, effort: '' },
       { name: 'Builder', model: 'sonnet', role: 'Does the part the lead gives it.', readOnly: false, effort: '' },
     ],
