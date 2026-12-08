@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.1.16] - 2026-12-08
+
+- Settings → Discover says what a skill needs beyond its `SKILL.md`: the command it runs (`ship`, `deskcrew`, `ego-browser`) and whether that is on PATH here, or the plugin it comes from, whose hooks a copied skill leaves behind (`needs` and `plugin` in `cli/discover-skills.json`). `HOST_VERSION` 22.
+
 ## [0.1.15] - 2026-12-08
 
 - Sidebar section arrows (Steps, Chats, Templates, Saved blocks) fold their section; folded sections stay folded (`server/editor.html`).

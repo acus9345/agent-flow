@@ -1435,6 +1435,9 @@
   .dc-row .sk-acts { flex: 0 0 180px; flex-direction: column; align-items: stretch; }
   .dc-row .sk-acts select { max-width: none; }
   .dc-why { font-size: 12.5px; color: var(--text-2); line-height: 1.45; }
+  .dc-note { font-size: 12px; color: var(--muted); line-height: 1.45; margin-top: 3px; }
+  .dc-note.missing { color: var(--warning); }
+  .dc-note code { font-size: 11.5px; }
   .sk-list.dim .sk-row { opacity: 0.56; }
   .sk-row {
     display: flex; align-items: center; gap: 12px; padding: 10px 16px;
@@ -5002,6 +5005,22 @@ function renderSettingsBody(keepScroll) {
       row.innerHTML = `<div class="sk-main"><div class="sk-name"></div><div class="dc-why"></div></div><div class="sk-acts"></div>`
       row.querySelector('.sk-name').textContent = d.title || d.name
       row.querySelector('.dc-why').textContent = d.why || ''
+      // What the skill depends on beyond its SKILL.md: a command on this computer, or the plugin it comes from.
+      const note = (cls, parts) => {
+        const p = document.createElement('div')
+        p.className = cls
+        for (const x of parts) {
+          if (typeof x === 'string') p.append(x)
+          else { const c = document.createElement('code'); c.textContent = x.code; p.append(c) }
+        }
+        row.querySelector('.sk-main').appendChild(p)
+      }
+      if (d.needs) {
+        note(d.needs.found ? 'dc-note' : 'dc-note missing', d.needs.found
+          ? [`Needs ${d.needs.what} (`, { code: d.needs.cmd }, '), found on this computer.']
+          : [`Needs ${d.needs.what} (`, { code: d.needs.cmd }, '), not found on this computer. The skill does nothing without it.'])
+      }
+      if (d.plugin) note('dc-note', [`Part of the ${d.plugin.name} plugin. Installing copies only the skill.${d.plugin.note ? ' ' + d.plugin.note : ''}`])
       const acts = row.querySelector('.sk-acts')
       const inst = document.createElement('button')
       inst.type = 'button'

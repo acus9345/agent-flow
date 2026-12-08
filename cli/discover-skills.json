@@ -1,5 +1,5 @@
 {
-  "about": "Skills the Settings → Discover tab offers to any agent. `sources` are folders under the home folder holding the skill's SKILL.md, tried in order; `*` matches one folder name.",
+  "about": "Skills the Settings → Discover tab offers to any agent. `sources` are folders under the home folder holding the skill's SKILL.md, tried in order; `*` matches one folder name. `needs` names a command the skill runs (looked up on PATH) and what provides it; `plugin` names the plugin the skill comes from, whose hooks and commands a copied skill does not bring.",
   "skills": [
     {
       "name": "ui-engineering-invariants",
@@ -29,7 +29,11 @@
       "sources": [
         ".claude/plugins/cache/dev-habits/dev-habits/*/skills/dev-habits",
         ".agents/skills/dev-habits"
-      ]
+      ],
+      "plugin": {
+        "name": "dev-habits",
+        "note": "Its start-of-session reminder stays with the plugin."
+      }
     },
     {
       "name": "ship",
@@ -39,7 +43,15 @@
       "sources": [
         ".claude/plugins/cache/shipkit/shipkit/*/skills/ship",
         ".agents/skills/ship"
-      ]
+      ],
+      "needs": {
+        "what": "the ship CLI",
+        "cmd": "ship"
+      },
+      "plugin": {
+        "name": "shipkit",
+        "note": ""
+      }
     },
     {
       "name": "deskcrew",
@@ -49,7 +61,11 @@
       "sources": [
         ".claude/skills/deskcrew",
         ".agents/skills/deskcrew"
-      ]
+      ],
+      "needs": {
+        "what": "the deskcrew CLI",
+        "cmd": "deskcrew"
+      }
     },
     {
       "name": "ego-browser",
@@ -59,7 +75,11 @@
       "sources": [
         ".claude/skills/ego-browser",
         ".agents/skills/ego-browser"
-      ]
+      ],
+      "needs": {
+        "what": "the ego lite browser",
+        "cmd": "ego-browser"
+      }
     }
   ]
 }

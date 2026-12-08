@@ -107,7 +107,7 @@ const CHECK_IN_MS = 1_500
 // Raise it whenever the server or the ops change: a session running newer code
 // takes the editor over from one that runs older code (only the session that
 // edits the mod reloads it; the others keep the code they started with).
-const HOST_VERSION = 21
+const HOST_VERSION = 22
 let isTakingOver = false
 let link: { port: number; token: string } | undefined
 let sessionId = ''
@@ -620,7 +620,13 @@ const OTHER_SKILL_DIRS: [string, string, string, boolean][] = [
 ]
 
 /** A skill the Settings → Discover tab offers (cli/discover-skills.json), with where it was found. */
-type DiscoverSkill = { name: string; title: string; why: string; for: string; found: boolean; installed: boolean }
+type DiscoverSkill = {
+  name: string; title: string; why: string; for: string; found: boolean; installed: boolean
+  /** A command the skill runs, what provides it, and whether it is on PATH here. */
+  needs?: { cmd: string; what: string; found: boolean }
+  /** The plugin the skill is part of; a copied skill leaves the plugin's hooks behind. */
+  plugin?: { name: string; note: string }
+}
 let discoverSkills: DiscoverSkill[] = []
 /** Each Discover skill's folder on this computer, by name; kept here, never sent to the page. */
 const discoverSource = new Map<string, string>()
@@ -641,7 +647,21 @@ async function expandDir($: $, home: string, rel: string): Promise<string[]> {
   return found
 }
 
-/** Reads the Discover list and finds each skill's folder and whether it is in the shared folder. */
+/** Whether a command is on PATH (on Windows also as .exe, .cmd or .bat). */
+async function onPath($: $, cmd: string): Promise<boolean> {
+  if (!/^[\w.-]+$/.test(cmd)) return false
+  const path = (await $.env.get('PATH').catch(() => undefined)) || (await $.env.get('Path').catch(() => undefined)) || ''
+  const win = path.includes(';') || /^[a-z]:/i.test(path)
+  const exts = win ? ['.exe', '.cmd', '.bat', ''] : ['']
+  for (const dir of path.split(win ? ';' : ':')) {
+    if (dir.trim() === '') continue
+    const base = dir.trim().replace(/\\/g, '/').replace(/\/+$/, '')
+    for (const ext of exts) if (await $.fs.exists(`${base}/${cmd}${ext}`).catch(() => false)) return true
+  }
+  return false
+}
+
+/** Reads the Discover list and finds each skill's folder, whether it is in the shared folder, and whether the command it needs is here. */
 async function loadDiscover($: $, home: string): Promise<void> {
   let parsed: unknown
   try {
@@ -663,7 +683,13 @@ async function loadDiscover($: $, home: string): Promise<void> {
       if (source !== '') break
     }
     if (source !== '') discoverSource.set(name, source)
+    const needCmd = isRecord(raw.needs) ? str(raw.needs.cmd, 64) : ''
+    const pluginName = isRecord(raw.plugin) ? str(raw.plugin.name, 64) : ''
     out.push({
+      ...(needCmd !== '' && isRecord(raw.needs)
+        ? { needs: { cmd: needCmd, what: str(raw.needs.what, 80) || `the ${needCmd} command`, found: await onPath($, needCmd) } }
+        : {}),
+      ...(pluginName !== '' && isRecord(raw.plugin) ? { plugin: { name: pluginName, note: str(raw.plugin.note, 200) } } : {}),
       name,
       title: str(raw.title, 80) || name,
       why: str(raw.why, 300),
