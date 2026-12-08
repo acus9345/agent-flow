@@ -1875,7 +1875,9 @@ function onState(s) {
   } else if (!cur) followed = null
   // A notice left from before this page opened (such as "Editor stopped" from a past
   // run of the editor) is stale: only notices that arrive while it is open show.
-  if (s.notice && s.notice !== lastNotice && !first) toast(s.notice)
+  // Auto mode needs no steps turned on, so that notice (perhaps left from Workflow mode or another host) is not shown there.
+  const stepNoticeInAuto = s.notice === 'Turn on at least one step first.' && !!(s.flow && s.flow.auto)
+  if (s.notice && s.notice !== lastNotice && !first && !stepNoticeInAuto) toast(s.notice)
   lastNotice = s.notice
   if (first && !seenHelp() && innerWidth > 900) showHelp(true)
 }

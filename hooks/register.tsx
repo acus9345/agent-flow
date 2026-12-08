@@ -107,7 +107,7 @@ const CHECK_IN_MS = 1_500
 // Raise it whenever the server or the ops change: a session running newer code
 // takes the editor over from one that runs older code (only the session that
 // edits the mod reloads it; the others keep the code they started with).
-const HOST_VERSION = 22
+const HOST_VERSION = 23
 let isTakingOver = false
 let link: { port: number; token: string } | undefined
 let sessionId = ''
@@ -236,6 +236,9 @@ function errorText(err: unknown): string {
 }
 
 // ------------------------------------------------------------ state writes
+
+/** Shown when a Workflow-mode run has no step turned on; Auto mode needs none. */
+const NO_STEPS_NOTICE = 'Turn on at least one step first.'
 
 async function setNotice($: $, text: string): Promise<void> {
   await update($, noticeAtom, () => text)
@@ -1330,6 +1333,8 @@ async function onProgress($: $, raw: Record<string, unknown>): Promise<void> {
 /** One message from the editor, as its server relays it. */
 async function onEditorOp($: $, raw: Record<string, unknown>, rev: number): Promise<void> {
   appliedRev = Math.max(appliedRev, rev)
+  // Auto mode needs no steps, so the "turn on a step" notice is cleared when it is switched on.
+  if (raw.op === 'auto' && raw.on === true && (await read($, noticeAtom)) === NO_STEPS_NOTICE) await setNotice($, '')
   const id = typeof raw.id === 'string' ? raw.id : ''
   if (raw.op === 'ext-msg') {
     const chat = str(raw.session, 200) || viewed()
@@ -1748,9 +1753,11 @@ async function startRun($: $, task: string, model = '', effort = '', from = ''):
   }
   const flow = await read($, flowAtom)
   if (flow.auto !== true && !flow.nodes.some(n => n.enabled)) {
-    await setNotice($, 'Turn on at least one step first.')
+    await setNotice($, NO_STEPS_NOTICE)
     return
   }
+  // A run started: an earlier "type a task" or "turn on a step" notice no longer applies.
+  if ([NO_STEPS_NOTICE, 'Type a task first.'].includes(await read($, noticeAtom))) await setNotice($, '')
   await syncAgents($, flow)
   const start = flow.nodes.some(n => n.id === from) ? from : ''
   const checkpoint = flow.checkpoint ? await takeCheckpoint($) : ''
