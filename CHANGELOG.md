@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.1.18] - 2026-12-08
+
+- A chat with no workflow of its own starts in the mode last picked (Auto or Workflow), stored as `auto-default`. Before, a new chat started in Workflow mode with no steps even when you used Auto everywhere else.
+- Sending to another chat whose workflow is in Workflow mode with no step on is refused with "Turn on at least one step first." (and the prompt goes back in the box), instead of sending a run with an empty step list. `HOST_VERSION` 25.
+- A refused run (no step turned on, no task, or the run could not start) puts its prompt back in the task box instead of losing it. Notices carry a count (`noticeSeq`), so the same refusal twice still shows, and an old notice from another chat's host is not shown again.
+
 ## [0.1.17] - 2026-12-08
 
 - Auto mode no longer shows "Turn on at least one step first.": switching to Auto or starting a run clears it, and the page never shows it while Auto is on. `HOST_VERSION` 23.

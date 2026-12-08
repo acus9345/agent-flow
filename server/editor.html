@@ -1852,6 +1852,8 @@ function connect() {
 }
 
 let lastNotice = ''
+let lastNoticeSeq = -1
+let lastNoticeHost
 let followed = null
 function onState(s) {
   const first = S === null
@@ -1877,7 +1879,18 @@ function onState(s) {
   // run of the editor) is stale: only notices that arrive while it is open show.
   // Auto mode needs no steps turned on, so that notice (perhaps left from Workflow mode or another host) is not shown there.
   const stepNoticeInAuto = s.notice === 'Turn on at least one step first.' && !!(s.flow && s.flow.auto)
-  if (s.notice && s.notice !== lastNotice && !first && !stepNoticeInAuto) toast(s.notice)
+  // A notice is new when its text changed, or when the same host set it again (its count went up).
+  // A different host's old notice is not new: it would bring back a notice from long ago.
+  const sameHost = s.host === lastNoticeHost
+  const freshNotice = s.notice && sameHost && (s.notice !== lastNotice || (typeof s.noticeSeq === 'number' && s.noticeSeq > lastNoticeSeq))
+  lastNoticeHost = s.host
+  if (freshNotice && !first) {
+    const restored = restoreRefused(s.notice)
+    if (!stepNoticeInAuto) toast(restored ? `${s.notice} Your prompt is back in the box.` : s.notice)
+  }
+  if (typeof s.noticeSeq === 'number') lastNoticeSeq = s.noticeSeq
+  // A run that started with this prompt took it; nothing to put back.
+  if (sentDraft && s.run && s.run.isActive && (s.run.task || '').trim() === sentDraft.text.trim()) sentDraft = null
   lastNotice = s.notice
   if (first && !seenHelp() && innerWidth > 900) showHelp(true)
 }
@@ -5665,6 +5678,25 @@ function renderTrace() {
 }
 
 // ----------------------------------------------------------- run from here
+// What was in the task box when a run was sent: put back if the host refuses the run,
+// so a refused prompt is never lost.
+let sentDraft = null
+const REFUSED = /^(Turn on at least one step first\.|Type a task first\.|Couldn't start the run)/
+function rememberSent() {
+  const text = el('task').value
+  if (text.trim()) sentDraft = { text, at: Date.now() }
+}
+function restoreRefused(notice) {
+  if (!sentDraft || Date.now() - sentDraft.at > 60_000 || !REFUSED.test(notice || '')) return false
+  const box = el('task')
+  if (box.value.trim() === '') {
+    box.value = sentDraft.text
+    box.dispatchEvent(new Event('input'))
+    box.focus()
+  }
+  sentDraft = null
+  return true
+}
 function runFrom(id) {
   const task = el('task').value.trim() || (S && S.run && S.run.task) || ''
   if (!task) { el('task').focus(); toast('Type a task first.'); return }
@@ -5672,6 +5704,7 @@ function runFrom(id) {
   if (!files) return
   const t = targets()
   send(t.length ? { op: 'run', task, files, targets: t, from: id } : { op: 'run', task, files, from: id })
+  rememberSent()
   el('task').value = ''
   el('task').style.height = 'auto'
 }
@@ -5745,6 +5778,7 @@ function run() {
   const targetId = (t[0] && t[0].id) || selChat || (S && S.viewing) || ''
   const sess = ((S && S.sessions) || []).find(x => x.id === targetId)
   const label = sess ? chatName(sess) : 'agent'
+  rememberSent()
   el('task').value = ''
   el('task').style.height = 'auto'
   // agy-inject: hand the prompt straight to the Antigravity conversation (the

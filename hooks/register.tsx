@@ -65,6 +65,8 @@ const STORE_CHATS = 'chats'
 const STORE_SAVED_CHATS = 'savedChats'
 const STORE_VIEWING = 'viewing'
 const STORE_SPLIT = 'flow-split'
+/** The mode last picked (Auto or Workflow): a chat with no workflow of its own yet starts in it. */
+const STORE_AUTO = 'auto-default'
 const TITLE_EVERY_MS = 20_000
 const STORE_PORT = 'editor-port'
 
@@ -107,7 +109,7 @@ const CHECK_IN_MS = 1_500
 // Raise it whenever the server or the ops change: a session running newer code
 // takes the editor over from one that runs older code (only the session that
 // edits the mod reloads it; the others keep the code they started with).
-const HOST_VERSION = 23
+const HOST_VERSION = 25
 let isTakingOver = false
 let link: { port: number; token: string } | undefined
 let sessionId = ''
@@ -240,7 +242,11 @@ function errorText(err: unknown): string {
 /** Shown when a Workflow-mode run has no step turned on; Auto mode needs none. */
 const NO_STEPS_NOTICE = 'Turn on at least one step first.'
 
+/** Counts notices set, so the page sees the same notice set twice (a run refused again) as new. */
+let noticeSeq = 0
+
 async function setNotice($: $, text: string): Promise<void> {
+  if (text !== '') noticeSeq += 1
   await update($, noticeAtom, () => text)
   void pushState($)
 }
@@ -289,11 +295,12 @@ function ownPart(f: Flow) {
 
 /** A chat's workflow: its own steps with the shared squads; a chat that has none starts on an empty canvas. */
 async function loadFlowOf($: $, id: string): Promise<Flow> {
-  const [own, shared, split] = await Promise.all(
-    [$.store.get(`flow:${id}`), $.store.get(STORE_FLOW), $.store.get(STORE_SPLIT)].map(p => p.catch(() => undefined)),
+  const [own, shared, split, autoDefault] = await Promise.all(
+    [$.store.get(`flow:${id}`), $.store.get(STORE_FLOW), $.store.get(STORE_SPLIT), $.store.get(STORE_AUTO)].map(p => p.catch(() => undefined)),
   )
   const sh: Record<string, unknown> = isRecord(shared) ? shared : sharedPart(defaultFlow())
-  let base: Record<string, unknown> = isRecord(own) ? own : { nodes: [], edges: [] }
+  // A chat with no workflow yet starts in the mode last picked, so a new chat is not left in Workflow mode with no steps.
+  let base: Record<string, unknown> = isRecord(own) ? own : { nodes: [], edges: [], ...(autoDefault === true ? { auto: true } : {}) }
   // The one workflow kept before chats had their own goes to the first chat that loads it.
   if (!isRecord(own) && split !== true && Array.isArray(sh.nodes) && sh.nodes.length > 0) {
     base = sh
@@ -960,6 +967,7 @@ async function editorState($: $) {
     run,
     designing,
     notice,
+    noticeSeq,
     history: { back: undoStack.length, forward: redoStack.length },
     rev: appliedRev,
     focus,
@@ -1227,6 +1235,11 @@ async function runIn($: $, task: string, targets: { id: string; model: string; e
     await startRun($, text)
     return
   }
+  // Another chat's workflow in Workflow mode with no step on: refuse, as for this chat, rather than send a run with no steps.
+  if (text === '' || (flow.auto !== true && !flow.nodes.some(n => n.enabled))) {
+    await setNotice($, text === '' ? 'Type a task first.' : NO_STEPS_NOTICE)
+    return
+  }
   const to = await serverLink($)
   let sent = 0
   const missed: string[] = []
@@ -1334,6 +1347,7 @@ async function onProgress($: $, raw: Record<string, unknown>): Promise<void> {
 async function onEditorOp($: $, raw: Record<string, unknown>, rev: number): Promise<void> {
   appliedRev = Math.max(appliedRev, rev)
   // Auto mode needs no steps, so the "turn on a step" notice is cleared when it is switched on.
+  if (raw.op === 'auto') await $.store.set(STORE_AUTO, raw.on === true).catch(() => undefined)
   if (raw.op === 'auto' && raw.on === true && (await read($, noticeAtom)) === NO_STEPS_NOTICE) await setNotice($, '')
   const id = typeof raw.id === 'string' ? raw.id : ''
   if (raw.op === 'ext-msg') {
