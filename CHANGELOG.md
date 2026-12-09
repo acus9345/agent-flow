@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.1.20] - 2026-12-09
+
+- Member-to-member messaging for each squad is now a switch under Settings → General → Teams, replacing the squad ⋯ menu item.
+
 ## [0.1.19] - 2026-12-09
 
 - Runs in Claude Code no longer repeat the workflow's fixed rules in every run prompt. Those rules now live in a new `agent-flow-run` skill, which the agent loads once per conversation. They cover progress reports, wires and loops, talking between steps, advisors, reports and the Auto mode guide. The prompt keeps the task, the steps, the CLI command, the template list and the model list. An Auto run prompt drops from about 13.9k to 6.4k characters, and every-prompt mode saves the same amount on each message. Antigravity and the standalone server still send the rules inline. The skill is generated from `hooks/prompts.ts` by `cli/build-run-skill.mjs`, and a test fails if the two drift apart.

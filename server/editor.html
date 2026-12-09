@@ -3062,10 +3062,6 @@ function squadCard(q) {
       ['Rename', () => { renamingSq = q.id; openSq.add(q.id); renderSide() }],
       ['Add agent', () => addAgent(q)],
       ['Add a step for this squad', () => addSquadStep(q.id)],
-      [q.peerTalk ? 'Stop members messaging each other' : 'Let members message each other', () => {
-        const on = !q.peerTalk
-        sqSend({ op: 'squad', action: 'patch', id: q.id, set: { peerTalk: on } }, () => { if (on) q.peerTalk = true; else delete q.peerTalk })
-      }],
       ['Delete squad', () => {
         ask({ title: `Delete the squad "${q.name}"?`, text: 'Steps that use it stay, with no squad.', ok: 'Delete', danger: true }).then(yes => {
           if (yes) sqSend({ op: 'squad', action: 'remove', id: q.id }, () => { flow.squads = squads().filter(x => x.id !== q.id) })
@@ -4705,6 +4701,10 @@ function renderSettingsBody(keepScroll) {
         </div>
       </div>
       <div class="set-group">
+        <div class="set-ghead"><h3 class="set-gtitle">Teams</h3></div>
+        <div class="set-card" id="peerTalkCard"></div>
+      </div>
+      <div class="set-group">
         <div class="set-ghead"><h3 class="set-gtitle">Canvas &amp; Wires</h3></div>
         <div class="set-card">
           <div class="set-row">
@@ -4750,6 +4750,28 @@ function renderSettingsBody(keepScroll) {
       if (on) delete flow.tailorHandoff; else flow.tailorHandoff = false
       send({ op: 'tailor-handoff', on })
     })
+    // One switch per squad: members message each other directly, besides reporting to the lead.
+    const ptCard = el('peerTalkCard')
+    if (squads().length === 0) {
+      const row = document.createElement('div')
+      row.className = 'set-row'
+      row.innerHTML = '<div class="set-row-info"><div class="set-row-title">No squads yet</div><div class="set-row-desc">Make one in the Squads list to set how its members talk.</div></div>'
+      ptCard.appendChild(row)
+    }
+    for (const q of squads()) {
+      const row = document.createElement('label')
+      row.className = 'set-row'
+      row.innerHTML = '<div class="set-row-info"><div class="set-row-title"></div><div class="set-row-desc">Members message each other directly while they work. Off: they report only to the lead, which costs fewer tokens.</div></div><input type="checkbox" class="switch">'
+      row.querySelector('.set-row-title').textContent = q.name
+      const sw = row.querySelector('input')
+      sw.checked = q.peerTalk === true
+      sw.setAttribute('aria-label', `${q.name}: members message each other`)
+      sw.addEventListener('change', () => {
+        const on = sw.checked
+        sqSend({ op: 'squad', action: 'patch', id: q.id, set: { peerTalk: on } }, () => { if (on) q.peerTalk = true; else delete q.peerTalk })
+      })
+      ptCard.appendChild(row)
+    }
     el('memForget').addEventListener('click', () => {
       ask({ title: 'Clear agent memory?', text: 'Notes from other chats are deleted. Agents in open chats keep their work there.', ok: 'Clear', danger: true }).then(yes => { if (yes) send({ op: 'forget' }) })
     })
