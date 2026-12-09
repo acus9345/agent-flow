@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.1.22] - 2026-12-09
+
+- Peek: any agent in a workflow can read another chat's recent messages, tool calls and subagents, for both Claude Code and Antigravity chats. Use `flow_peek` (built into Claude Code and on the `agent-flow` MCP server for Antigravity, Codex and the others) or `af peek [<chat>] [--last N]`. With no chat it lists recent chats by title. The run rules tell the main agent about it and to pass it on to the agents it spawns.
+
 ## [0.1.21] - 2026-12-09
 
 - Fixed: the squad switch under Settings → Teams turned itself off again. A chat still running pre-0.1.19 code was hosting the editor and dropped `peerTalk` when saving. `HOST_VERSION` is now 26, so a chat with the new code takes the editor over.

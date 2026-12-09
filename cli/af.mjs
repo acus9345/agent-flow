@@ -388,6 +388,7 @@ const HELP = `agent-flow CLI. Usage: node af.mjs [--chat <chat id>] <command>
   open                                start standalone server (if needed) and open the Agent Flow window
   chats                               list chats in the store (default --chat is the active/viewed chat)
   runners                             list local coding agents detected on this machine
+  peek [<chat>] [--last N]            read another chat's recent messages (Claude Code or Antigravity); no chat lists them
   show [--json]                       the workflow: steps in order with ids, wires, advisors, reports, squads
   add <kind> [fields] [--after <step>]
                                       kind: main subagent discussion squad shell advisor report
@@ -445,6 +446,11 @@ async function main() {
       console.log(`${a.id.padEnd(12)} ${st.padEnd(16)} ${a.path || '-'}${a.note ? ` (${a.note})` : ''}`)
     }
     return
+  }
+
+  if (cmd === 'peek') {
+    const { peek } = await import('./peek.mjs')
+    return console.log(peek(rest.join(' '), Number(opt.last) || 20))
   }
 
   if (cmd === 'open') {

@@ -1,6 +1,6 @@
 {
   "name": "agent-flow",
-  "version": "0.1.21",
+  "version": "0.1.22",
   "private": true,
   "type": "module",
   "description": "A local node-based workflow editor for multi-agent coding sessions across Claude Code, Antigravity, Codex, OpenCode, dsh, Cursor, and ZCode.",

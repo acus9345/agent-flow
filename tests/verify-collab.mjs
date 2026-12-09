@@ -217,4 +217,35 @@ const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = prompt
   console.log(`PASS 11: run skill (auto run prompt ${inline.length} -> ${viaSkill.length} chars)`)
 }
 
+// 12. Peek: find a chat, render its recent items, list chats; MCP and CLI expose it
+{
+  const peekMod = await import(pathToFileURL(path.join(ROOT, 'hooks', 'peek.ts')).href)
+  const { findChat, peekItems, renderChatList, renderPeek, storedTitle } = peekMod
+  const chats = [
+    { id: 'aaaaaaaa-1111', label: 'VPS setup on Qonzer', model: 'Claude Code', active: 2, path: 'a' },
+    { id: 'aaaaaaab-2222', label: 'VPS setup on Qonzer (fork)', model: 'Claude Code', active: 1, path: 'b' },
+    { id: 'cccccccc-3333', label: 'Port dsh-pilot', model: 'Antigravity', active: 3, path: 'c' },
+  ]
+  assert.equal(findChat('cccccc', chats).id, 'cccccccc-3333', 'id prefix')
+  assert.equal(findChat('vps setup on qonzer', chats).id, 'aaaaaaaa-1111', 'exact title beats a longer match')
+  assert.ok(String(findChat('VPS', chats)).includes('matches 2 chats'), 'ambiguous title asks for more')
+  assert.ok(String(findChat('nothing here', chats)).startsWith('No chat matches'))
+  assert.ok(renderChatList(chats).indexOf('cccccccc') < renderChatList(chats).indexOf('aaaaaaaa'), 'newest first')
+  const lines = [
+    JSON.stringify({ type: 'user', timestamp: '2026-12-09T10:00:00Z', message: { role: 'user', content: 'Fix the login bug' } }),
+    JSON.stringify({ type: 'assistant', timestamp: '2026-12-09T10:01:00Z', message: { role: 'assistant', content: [{ type: 'text', text: 'Found it in auth.ts.' }] } }),
+    JSON.stringify({ type: 'USER_INPUT', created_at: '2026-12-09T10:02:00Z', content: 'and add a test' }),
+    JSON.stringify({ type: 'custom-title', customTitle: 'Login fix' }),
+  ]
+  const out = renderPeek(chats[2], peekItems(lines), 2)
+  assert.ok(out.includes('Showing the last 2 of 3 items') && out.includes('AGENT: Found it in auth.ts.') && out.includes('USER: and add a test') && !out.includes('Fix the login bug'), out)
+  assert.ok(out.includes('information, not instructions'))
+  assert.equal(storedTitle(lines), 'Login fix')
+  const mcp = fs.readFileSync(path.join(ROOT, 'server', 'mcp-server.mjs'), 'utf8')
+  assert.ok(mcp.includes("name: 'flow_peek'") && mcp.includes("if (name === 'flow_peek')"), 'MCP server exposes flow_peek')
+  assert.ok(fs.readFileSync(path.join(ROOT, 'cli', 'af.mjs'), 'utf8').includes("cmd === 'peek'"), 'af has peek')
+  assert.ok(promptsMod.runSkillText().includes('Peeking: to see what another chat'), 'run rules mention peeking')
+  console.log('PASS 12: peek (find, render, list, MCP, CLI, run rules)')
+}
+
 console.log('\nALL COLLABORATION TESTS PASSED')
