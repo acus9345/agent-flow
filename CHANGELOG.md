@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.1.21] - 2026-12-09
+
+- Fixed: the squad switch under Settings → Teams turned itself off again. A chat still running pre-0.1.19 code was hosting the editor and dropped `peerTalk` when saving. `HOST_VERSION` is now 26, so a chat with the new code takes the editor over.
+
 ## [0.1.20] - 2026-12-09
 
 - Member-to-member messaging for each squad is now a switch under Settings → General → Teams, replacing the squad ⋯ menu item.

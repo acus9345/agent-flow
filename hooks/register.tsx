@@ -112,7 +112,7 @@ const CHECK_IN_MS = 1_500
 // Raise it whenever the server or the ops change: a session running newer code
 // takes the editor over from one that runs older code (only the session that
 // edits the mod reloads it; the others keep the code they started with).
-const HOST_VERSION = 25
+const HOST_VERSION = 26
 let isTakingOver = false
 let link: { port: number; token: string } | undefined
 let sessionId = ''
