@@ -61,13 +61,13 @@ Use these rules to design a team and workflow that prevents the classic mistakes
 
 More agents is not better by default. In a controlled study of 260 single- vs multi-agent setups ("Towards a Science of Scaling Agent Systems", Kim et al., arXiv 2512.08296), teams averaged about the same as one agent, with huge swings either way. Whether a team helps depends on the task's shape:
 
-- **Start from one agent.** Add agents only when you can name the independent parts they will work on at the same time. A team must earn its cost: it spends roughly 3–5× the tokens of one agent.
+- **Start from one agent.** Add agents only when you can name the independent parts they will work on at the same time. A team must earn its cost: a team with a lead took about 4× the turns of one agent, and about 6× with peer-to-peer talk on top.
 - **Sequential work stays with one agent.** When each step needs the result of the one before (step-by-step planning, a chain of dependent edits, most single-bug fixes), every multi-agent setup in the study did worse, by 39–70% on planning; on SWE-bench all of them came out slightly worse. Make it one `main` or `subagent` step, then verify.
 - **Parallel, separable work is where teams win.** Several independent sources, files or questions whose results are merged at the end (multi-source research, analysis across documents, disjoint modules) gained up to about 80%.
 - **If one agent already does the job well, don't add more.** Past roughly a 45% single-agent success rate, extra agents brought diminishing or negative returns. For routine tasks on a strong model, keep it to one agent plus a check.
-- **Tool-heavy steps pay the biggest coordination tax.** When a step needs many tools (browser, shell, many MCP tools), give it to one agent rather than splitting the same tool work across several.
-- **Put a checker in charge of parallel workers.** Errors multiplied about 17× with parallel agents nobody checked, but only about 4× with an orchestrator that checks their work (peer debate sat between, about 8×). Parallel workers always feed a lead, a `shell` step or a `--read-only` reviewer that verifies before anything moves on. Never just merge their outputs.
-- **Keep teams small.** Three to four agents per step is the useful range; beyond that, coordination grows faster than the work done and each agent's share of reasoning thins out. Avoid heavy mixes of orchestrator plus peer-to-peer talk: they cost the most for no reliable gain.
+- **Tool-heavy steps gain little from a team.** On the study's 16-tool benchmark, teams ranged from 11% worse to 6% better than one agent while costing several times more, and the more tools a task used, the worse coordination paid off. Give a step that needs many tools (browser, shell, many MCP tools) to one agent unless it splits into clearly separate parts.
+- **Put a checker in charge of parallel workers.** Errors multiplied about 17× with parallel agents nobody checked, but only about 4× with an orchestrator that checks their work (peer debate sat between, about 8×). Teams with a checking lead or peer debate cut factual errors by about 23%; unchecked parallel agents corrected none. Parallel workers always feed a lead, a `shell` step or a `--read-only` reviewer that verifies before anything moves on. Never just merge their outputs.
+- **Keep teams small.** Three to four agents per step is the useful range; beyond that, coordination grows faster than the work done and each agent's share of reasoning thins out. Avoid heavy mixes of orchestrator plus peer-to-peer talk: they cost the most for no reliable gain. Squads keep peer talk off unless you run `squad peer-talk <squad> on`.
 
 | Task shape | Recommended topology |
 | --- | --- |
@@ -91,6 +91,7 @@ More agents is not better by default. In a controlled study of 260 single- vs mu
 - **Lead / architecture / hard debugging / security audit:** frontier model (`opus`, `gemini-3.1-pro`) with `high` or `xhigh` effort.
 - **Standard implementation & code review:** balanced model (`sonnet`, `gpt-6-luna`) with `medium`–`high` effort.
 - **Scoped mechanical tasks, CI watching, search sweeps, formatting:** fast model (`haiku`, `gemini-3-flash`) with `low`–`medium` effort.
+- **Don't put cheap models on the core work to save cost.** In the study's mixed-model teams (one benchmark, a preliminary result), a lead-and-workers team mixing a strong and a cheap model scored 12.6 points worse on average than the strong model throughout, and it lost less when the cheap model was the lead rather than the workers. Keep fast models for mechanical side steps, not for the workers splitting the main task.
 
 ### 4. Subagent handoff contract (copy-paste template for `--prompt`)
 
@@ -137,7 +138,10 @@ squad add-agent frontend "CSS fixer" --model sonnet --runner codex --role "Fixes
 squad set-agent core-team Worker --model opus --effort high --role "Writes the migration and its tests; touch nothing in ui/" --preload-skills on
 squad rm-agent frontend Builder
 squad lead frontend "CSS fixer"
+squad peer-talk frontend on   # members may message each other directly (off by default)
 ```
+
+Squad members report only to the lead unless peer talk is on. A lead plus peer-to-peer talk had the most overhead and the most coordination failures in the scaling study, so turn it on only when members must trade details while they work.
 
 ## Discussions, Advisors, and Report cards
 

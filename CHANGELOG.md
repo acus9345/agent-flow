@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.1.19] - 2026-12-09
+
+- Runs in Claude Code no longer repeat the workflow's fixed rules in every run prompt. Those rules now live in a new `agent-flow-run` skill, which the agent loads once per conversation. They cover progress reports, wires and loops, talking between steps, advisors, reports and the Auto mode guide. The prompt keeps the task, the steps, the CLI command, the template list and the model list. An Auto run prompt drops from about 13.9k to 6.4k characters, and every-prompt mode saves the same amount on each message. Antigravity and the standalone server still send the rules inline. The skill is generated from `hooks/prompts.ts` by `cli/build-run-skill.mjs`, and a test fails if the two drift apart.
+- The team advice in `cli/GUIDE.md` and the Auto mode rules has been checked against the full text of "Towards a Science of Scaling Agent Systems" (arXiv 2512.08296). The 3–5× token figure is now about 4× the turns with a lead. Tool-heavy steps are described as gaining little from a team, rather than always doing worse. The guide now also gives the error-reduction figure for checked teams and warns against putting cheap models on the core work.
+- Squad members now report only to their lead by default, instead of also messaging each other directly. In the scaling study, a lead plus peer-to-peer talk had the most overhead (515%) and the most coordination failures. To turn peer talk back on for a squad, use the squad's ⋯ menu (Let members message each other) or run `af squad peer-talk <squad> on`. This also applies to existing squads, which switch to lead-only until you turn it back on.
+
 ## [0.1.18] - 2026-12-08
 
 - A chat with no workflow of its own starts in the mode last picked (Auto or Workflow), stored as `auto-default`. Before, a new chat started in Workflow mode with no steps even when you used Auto everywhere else.

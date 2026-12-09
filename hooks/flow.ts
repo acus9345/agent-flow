@@ -386,11 +386,13 @@ function squadFrom(raw: unknown, base: Squad): Squad {
         .filter((a): a is SquadAgent => a !== undefined)
     : base.agents
   const leader = Math.round(num(raw.leader, base.leader))
+  const peerTalk = typeof raw.peerTalk === 'boolean' ? raw.peerTalk : base.peerTalk === true
   return {
     id: base.id,
     name: str(raw.name, base.name).trim().slice(0, 60) || base.name,
     agents,
     leader: agents.length === 0 ? 0 : Math.min(agents.length - 1, Math.max(0, leader)),
+    ...(peerTalk ? { peerTalk: true } : {}),
   }
 }
 

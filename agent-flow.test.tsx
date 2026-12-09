@@ -374,14 +374,17 @@ test('agents dragged out of a squad do a step alone, or a few together', async (
   expect(block('squad-2')).not.toContain('Talks with')
   // A loop lets them talk too, each time it goes back.
   expect(block('fix')).toContain('Talks with on the loop: step')
-  expect(sent).toContain('"ASK <name>: <question>"')
+  expect(sent).toContain('"Talking between steps" (tailored handoff notes)')
   // One agent: named for it, spawned alone.
   expect(sent).toContain('Worker [squad] — Worker of the "Core team" squad, alone')
   expect(sent).toContain('subagent_type "agent-flow:sq-core-team-3"')
   // Each agent has a fixed name, so later steps and runs resume it with what it knows.
   expect(sent).toContain('name "sq-core-team-3", subagent_type "agent-flow:sq-core-team-3"')
-  expect(sent).toContain('Native subagents keep their memory for this whole conversation')
-  expect(sent).toContain('message each other directly with SendMessage')
+  expect(sent).toContain('"Rules for every run"')
+  expect(sent).not.toContain('Native subagents keep their memory for this whole conversation')
+  // Members report only to the lead unless the squad turns peer talk on.
+  expect(sent).toContain('they do not message each other')
+  expect(sent).not.toContain('message each other directly with SendMessage')
   // Two agents: the first chosen leads, since the squad's lead is not among them.
   expect(sent).toContain('Code reviewer + QA tester [squad-2] — 2 agents of the "Core team" squad: Code reviewer leads 1 member')
   expect(sent).toContain('tell Code reviewer it leads this time')

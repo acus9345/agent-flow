@@ -3062,6 +3062,10 @@ function squadCard(q) {
       ['Rename', () => { renamingSq = q.id; openSq.add(q.id); renderSide() }],
       ['Add agent', () => addAgent(q)],
       ['Add a step for this squad', () => addSquadStep(q.id)],
+      [q.peerTalk ? 'Stop members messaging each other' : 'Let members message each other', () => {
+        const on = !q.peerTalk
+        sqSend({ op: 'squad', action: 'patch', id: q.id, set: { peerTalk: on } }, () => { if (on) q.peerTalk = true; else delete q.peerTalk })
+      }],
       ['Delete squad', () => {
         ask({ title: `Delete the squad "${q.name}"?`, text: 'Steps that use it stay, with no squad.', ok: 'Delete', danger: true }).then(yes => {
           if (yes) sqSend({ op: 'squad', action: 'remove', id: q.id }, () => { flow.squads = squads().filter(x => x.id !== q.id) })

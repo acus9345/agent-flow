@@ -38,6 +38,12 @@ export type Squad = {
   agents: SquadAgent[]
   /** Which of `agents` leads: it plans the work and reviews what the others did. */
   leader: number
+  /**
+   * Members may message each other directly while they work, besides reporting
+   * to the lead. Off unless set: a lead plus peer talk costs the most tokens
+   * and coordination failures for no reliable gain.
+   */
+  peerTalk?: boolean
 }
 
 /** One voice in a discussion step: registered as the agent type `agent-flow:<step id>-p<n>`. */

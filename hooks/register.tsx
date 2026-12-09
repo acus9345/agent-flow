@@ -77,6 +77,9 @@ function autoTools($: $, chat: string): AutoTools {
     cli: `node "${root}/cli/af.mjs" --chat ${chat}`,
     guide: `${root}/cli/GUIDE.md`,
     runnerCli: `node "${root}/cli/run-local.mjs"`,
+    // Claude Code loads plugin skills, so the fixed run rules come from the
+    // skill once per conversation instead of riding along with every run.
+    skill: { name: 'agent-flow:agent-flow-run', path: `${root}/skills/agent-flow-run/SKILL.md` },
   }
 }
 const EDITOR_PORT = 4747

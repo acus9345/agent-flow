@@ -92,7 +92,9 @@ const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = prompt
   const q = defaultFlow().squads[0]
   const leadP = squadAgentPrompt(q, q.leader)
   const memP = squadAgentPrompt(q, q.leader === 0 ? 1 : 0)
-  assert.ok(leadP.includes('[SendMessage: "sq-'), 'squad prompt should list SendMessage agent handles')
+  assert.ok(!leadP.includes('[SendMessage: "sq-') && memP.includes('report only to the lead'), 'peer talk is off by default: no member handles, members report to the lead')
+  const peer = { ...q, peerTalk: true }
+  assert.ok(squadAgentPrompt(peer, peer.leader).includes('[SendMessage: "sq-') && squadAgentPrompt(peer, q.leader === 0 ? 1 : 0).includes('message the other members directly'), 'peer talk on lists SendMessage handles')
   assert.ok(leadP.includes('CHANGED') && leadP.includes('VERIFIED') && leadP.includes('OPEN_RISKS') && leadP.includes('VERDICT: PASS or VERDICT: FAIL'))
   assert.ok(memP.includes('CHANGED') && memP.includes('VERIFIED') && memP.includes('OPEN_RISKS'))
   console.log('PASS 5: squadAgentPrompt SendMessage handle & structured worker footer')
@@ -180,6 +182,39 @@ const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = prompt
   assert.ok(rl.includes("args.push('--resume', String(conversationId).trim())"), 'run-local.mjs claude runner must pass --resume for UUID sessions')
 
   console.log('PASS 10: message delivery owner routing, 409 guard, immediate Claude --resume, workflow flags')
+}
+
+// 11. Run skill: Claude runs name the skill instead of repeating its rules; other runners keep them inline
+{
+  const skill = { name: 'agent-flow:agent-flow-run', path: '/x/skills/agent-flow-run/SKILL.md' }
+  const base = { cli: 'node af.mjs', guide: 'cli/GUIDE.md', runnerCli: 'node run-local.mjs' }
+  const autoFlow = normalizeFlow({ ...defaultFlow(), auto: true })
+  const inline = runPrompt(autoFlow, 'Build X', '', '', base)
+  const viaSkill = runPrompt(autoFlow, 'Build X', '', '', { ...base, skill })
+  assert.ok(inline.includes('Start from the closest template') && inline.includes('A step runs once a wire into it is taken'), 'inline prompt keeps the fixed rules')
+  assert.ok(viaSkill.includes('`agent-flow:agent-flow-run` skill') && viaSkill.includes(skill.path), 'skill prompt names the skill and its file')
+  assert.ok(!viaSkill.includes('Start from the closest template') && !viaSkill.includes('A step runs once a wire into it is taken'), 'skill prompt drops the fixed rules')
+  assert.ok(viaSkill.includes('Template list:') && viaSkill.includes('Model list:') && viaSkill.includes('node af.mjs <command>'), 'skill prompt keeps the per-run auto facts')
+  assert.ok(viaSkill.includes('Steps:') && viaSkill.includes('"Rules for every run"'), 'skill prompt keeps the steps and names the sections')
+  assert.ok(viaSkill.length < inline.length - 5000, `skill prompt should be much shorter (${viaSkill.length} vs ${inline.length})`)
+  const ep = everyPromptContext(normalizeFlow({ ...defaultFlow(), everyPrompt: true }), { ...base, skill })
+  assert.ok(ep.includes('trivial 1-2 line edits/follow-ups') && ep.includes('agent-flow-run'), 'every-prompt context names the skill')
+  const { runSkillText } = promptsMod
+  const md = runSkillText()
+  for (const s of ['## Progress', '## Rules for every run', '## Talking between steps', '## Advisors', '## Reports', '## Auto mode', 'Start from the closest template']) assert.ok(md.includes(s), `skill text has ${s}`)
+  assert.ok(!/\$\{/.test(md), 'skill text has no unfilled placeholders')
+  const onDisk = fs.readFileSync(path.join(ROOT, 'skills', 'agent-flow-run', 'SKILL.md'), 'utf8').replace(/\r\n/g, '\n')
+  assert.equal(onDisk, md, 'skills/agent-flow-run/SKILL.md is out of date: run node cli/build-run-skill.mjs')
+  // Peer talk: off by default, patched on and off, and only on in the run prompt when set.
+  const df = defaultFlow()
+  const qid = df.squads[0].id
+  const on = applyOp(df, parseOp({ op: 'squad', action: 'patch', id: qid, set: { peerTalk: true } })).flow
+  assert.equal(on.squads[0].peerTalk, true)
+  assert.equal(normalizeFlow(on).squads[0].peerTalk, true, 'peerTalk survives normalize')
+  const off = applyOp(on, parseOp({ op: 'squad', action: 'patch', id: qid, set: { peerTalk: false } })).flow
+  assert.ok(!('peerTalk' in off.squads[0]), 'peerTalk off is dropped')
+  assert.equal(applyOp(on, parseOp({ op: 'squad', action: 'patch', id: qid, set: { name: 'Renamed' } })).flow.squads[0].peerTalk, true, 'renaming keeps peerTalk')
+  console.log(`PASS 11: run skill (auto run prompt ${inline.length} -> ${viaSkill.length} chars)`)
 }
 
 console.log('\nALL COLLABORATION TESTS PASSED')

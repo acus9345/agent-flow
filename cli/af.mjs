@@ -406,6 +406,7 @@ const HELP = `agent-flow CLI. Usage: node af.mjs [--chat <chat id>] <command>
   advise <advisor> <step> [--when <text>] [--when-agent "Name=cond;..."]
   report <report-card> <step> [--when <text>] [--payload <diff|failures|summary|verdict|text>]
   squad list | squad new <name> | squad rename <squad> <name> | squad rm <squad>
+  squad peer-talk <squad> on|off      let members message each other directly (off by default: they report only to the lead)
   squad add-agent <squad> <name> [--model m] [--effort e] [--role <job>] [--runner r] [--can-edit] [--share-memory on|off] [--preload-skills on|off] [--skills a,b]
   squad set-agent <squad> <name> [--name n] [--model m] [--effort e] [--role <prompt>] [--runner r] [--read-only | --can-edit] [--share-memory on|off] [--preload-skills on|off|default] [--skills a,b|all|none]
   squad rm-agent <squad> <name> | squad lead <squad> <name>
@@ -695,7 +696,7 @@ async function main() {
     case 'squad': {
       const sub = rest[0]
       if (sub === 'list' || !sub) {
-        return console.log(flow.squads.map(q => `[${q.id}] ${q.name}\n${q.agents.map((a, i) => `  ${i + 1}. ${a.name}${i === q.leader ? ' (lead)' : ''}, ${a.runner && a.runner !== 'claude' ? `${a.runner}:` : ''}${a.model}${a.readOnly ? ', read-only' : ''}${skillSummary(a) ? `, ${skillSummary(a)}` : ''}: ${a.role.split('\n')[0].slice(0, 120)}`).join('\n')}`).join('\n'))
+        return console.log(flow.squads.map(q => `[${q.id}] ${q.name}${q.peerTalk ? ' (members message each other)' : ''}\n${q.agents.map((a, i) => `  ${i + 1}. ${a.name}${i === q.leader ? ' (lead)' : ''}, ${a.runner && a.runner !== 'claude' ? `${a.runner}:` : ''}${a.model}${a.readOnly ? ', read-only' : ''}${skillSummary(a) ? `, ${skillSummary(a)}` : ''}: ${a.role.split('\n')[0].slice(0, 120)}`).join('\n')}`).join('\n'))
       }
       if (sub === 'new') {
         const name = rest.slice(1).join(' ').trim()
@@ -710,6 +711,12 @@ async function main() {
         if (!newName) fail('squad rename <squad> <new-name>')
         await sendOp({ op: 'squad', action: 'patch', id: q.id, set: { name: newName } })
         return console.log(`Renamed squad [${q.id}] to "${newName}".`)
+      }
+      if (sub === 'peer-talk') {
+        const v = String(rest[2] ?? '').toLowerCase()
+        if (v !== 'on' && v !== 'off') fail('squad peer-talk <squad> on|off')
+        await sendOp({ op: 'squad', action: 'patch', id: q.id, set: { peerTalk: v === 'on' } })
+        return console.log(v === 'on' ? `Members of ${q.name} may now message each other directly.` : `Members of ${q.name} now report only to the lead.`)
       }
       if (sub === 'rm') {
         await sendOp({ op: 'squad', action: 'remove', id: q.id, set: {} })
@@ -745,7 +752,7 @@ async function main() {
       }
       if (sub === 'rm-agent') { await sendOp({ op: 'squad-agent', action: 'remove', squad: q.id, index: i, set: {} }); return console.log(`Removed ${name} from ${q.name}.`) }
       if (sub === 'lead') { await sendOp({ op: 'squad-agent', action: 'lead', squad: q.id, index: i, set: {} }); return console.log(`${name} leads ${q.name}.`) }
-      return fail('squad list | new | rename | rm | add-agent | set-agent | rm-agent | lead')
+      return fail('squad list | new | rename | rm | peer-talk | add-agent | set-agent | rm-agent | lead')
     }
 
     case 'settings': {
