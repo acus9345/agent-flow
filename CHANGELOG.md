@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.1.23] - 2026-12-10
+
+- Smooth zoom: mouse-wheel zoom eases toward its target around the pointer (about 90% of the way in 160 ms) instead of jumping about 14% per notch. Quick notches add up, and the +/− buttons ease the same way around the center. Trackpad pinches still zoom directly, and reduced motion keeps zoom instant.
+
 ## [0.1.22] - 2026-12-09
 
 - Peek: any agent in a workflow can read another chat's recent messages, tool calls and subagents, for both Claude Code and Antigravity chats. Use `flow_peek` (built into Claude Code and on the `agent-flow` MCP server for Antigravity, Codex and the others) or `af peek [<chat>] [--last N]`. With no chat it lists recent chats by title. The run rules tell the main agent about it and to pass it on to the agents it spawns.
