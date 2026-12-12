@@ -455,7 +455,30 @@ async function main() {
 
   if (cmd === 'open') {
     const ok = await startStandaloneDaemon(true)
+    // The patch guard ships inside Agent Flow: run it once (fast, no-op when
+    // healthy) and make sure its scheduled task exists, so a fresh install or an
+    // Antigravity update repairs itself without any extra package.
+    const guard = join(dirname(fileURLToPath(import.meta.url)), '..', 'guard', 'patch', 'guard.mjs')
+    if (existsSync(guard)) {
+      try {
+        spawnSync(process.execPath, [guard, '--once', '--quiet'], { windowsHide: true, timeout: 90000 })
+        const task = spawnSync('powershell.exe', ['-NoProfile', '-Command',
+          "(Get-ScheduledTask -TaskName 'AntigravityPatchGuard' -ErrorAction SilentlyContinue).State"],
+          { encoding: 'utf8', windowsHide: true, timeout: 20000 }).stdout?.trim()
+        if (task !== 'Ready' && task !== 'Running') {
+          spawnSync(process.execPath, [guard, '--install-task'], { windowsHide: true, timeout: 120000 })
+        }
+      } catch { }
+    }
     return console.log(ok ? 'Agent Flow is running (http://127.0.0.1:4747).' : 'Started Agent Flow daemon.')
+  }
+
+  if (cmd === 'guard') {
+    const guard = join(dirname(fileURLToPath(import.meta.url)), '..', 'guard', 'patch', 'guard.mjs')
+    if (!existsSync(guard)) fail(`guard not bundled at ${guard}`)
+    const passthrough = process.argv.slice(3) // keep the flags exactly as typed
+    const r = spawnSync(process.execPath, [guard, ...passthrough], { stdio: 'inherit', windowsHide: true, timeout: 900000 })
+    process.exit(r.status ?? 1)
   }
 
   if (cmd === 'run-agent') {

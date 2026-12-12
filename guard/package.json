@@ -1,0 +1,27 @@
+{
+  "name": "agy-inject",
+  "version": "0.3.10",
+  "private": true,
+  "description": "Runtime patch + CDP control plane for the Antigravity desktop app: persistent multi-turn sessions, live streaming, auto-recovery after updates.",
+  "type": "module",
+  "bin": {
+    "agy-acp": "bin/agy-acp.mjs",
+    "agy-inject": "install.mjs",
+    "agy-ship": "bin/ship.mjs"
+  },
+  "scripts": {
+    "install:app": "node install.mjs",
+    "uninstall:app": "node install.mjs --uninstall",
+    "check": "node install.mjs --check",
+    "ship": "node bin/ship.mjs",
+    "pack": "node pack.mjs",
+    "bridge": "node server.mjs",
+    "test": "node test-e2e.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "os": [
+    "win32"
+  ]
+}

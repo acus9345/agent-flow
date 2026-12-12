@@ -1,0 +1,6 @@
+work/
+config.json
+patch/state.json
+patch/run-node-hidden.vbs
+patch/*.bak*
+
