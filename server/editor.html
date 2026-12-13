@@ -4704,6 +4704,18 @@ function renderSettingsBody(keepScroll) {
         <div class="set-card" id="peerTalkCard"></div>
       </div>
       <div class="set-group">
+        <div class="set-ghead"><h3 class="set-gtitle">Antigravity</h3></div>
+        <div class="set-card">
+          <label class="set-row">
+            <div class="set-row-info">
+              <div class="set-row-title">Patch Antigravity</div>
+              <div class="set-row-desc" id="agyPatchDesc"></div>
+            </div>
+            <input type="checkbox" class="switch" id="agyPatch" aria-label="Patch Antigravity" disabled>
+          </label>
+        </div>
+      </div>
+      <div class="set-group">
         <div class="set-ghead"><h3 class="set-gtitle">Canvas &amp; Wires</h3></div>
         <div class="set-card">
           <div class="set-row">
@@ -4748,6 +4760,24 @@ function renderSettingsBody(keepScroll) {
       const on = e.target.checked
       if (on) delete flow.tailorHandoff; else flow.tailorHandoff = false
       send({ op: 'tailor-handoff', on })
+    })
+    const ap = el('agyPatch'), apDesc = el('agyPatchDesc')
+    const apText = `Tasks you send start right away in an open Antigravity chat. ${AGY_PATCH_CHANGES} Off: tasks wait for the chat's next turn.`
+    const apShow = j => {
+      ap.checked = j.on === true
+      ap.disabled = !j.supported
+      if (!('supported' in j)) { apDesc.textContent = `Couldn't read this setting: ${j.error || 'unknown error'}`; return }
+      apDesc.textContent = j.supported === false ? 'Windows only.' : apText + (j.pending ? ` Quit Antigravity to finish turning this ${j.on ? 'on' : 'off'}.` : '')
+    }
+    apDesc.textContent = apText
+    agyPatch().then(apShow)
+    ap.addEventListener('change', async () => {
+      const on = ap.checked
+      ap.disabled = true
+      apDesc.textContent = on ? 'Turning on…' : 'Turning off…'
+      const j = await agyPatch(on)
+      agyPatchDone(j, on)
+      apShow('supported' in j ? j : { supported: true, on: !on })
     })
     // One switch per squad: members message each other directly, besides reporting to the lead.
     const ptCard = el('peerTalkCard')
@@ -5561,7 +5591,7 @@ function convoSay() {
     })
     toAgy(to.name ? `@${to.name}: ${text}\n\n(agent-flow: pass this message to ${to.name} word for word; ${how}. Then show me its reply.)` : text)
       .then(r => r.json())
-      .then(j => { if (!(j && j.ok)) say() })
+      .then(j => { if (!(j && j.ok)) { say(); if (!(j && j.error)) suggestAgyPatch() } })
       .catch(say)
     return
   }
@@ -5741,22 +5771,24 @@ async function saveWorkflow() {
 }
 
 // A dialog of the app's own: resolves true/false, or the text typed when it asks for one.
-function ask({ title, text = '', ok = 'OK', danger = false, input }) {
+function ask({ title, text = '', ok = 'OK', cancel = 'Cancel', danger = false, input }) {
   return new Promise(resolve => {
     const box = el('ask'), field = el('askInput'), yes = el('askYes'), no = el('askNo')
     el('askTitle').textContent = title
     el('askText').textContent = text
     yes.textContent = ok
+    no.textContent = cancel
     yes.classList.toggle('danger', danger)
     field.style.display = input === undefined ? 'none' : ''
     field.value = input || ''
     box.classList.add('open')
-    setTimeout(() => (input === undefined ? yes : field).focus())
+    // A dialog that opens by itself starts on its safe button: an Enter meant for the page must not say yes.
+    setTimeout(() => (input !== undefined ? field : cancel === 'Cancel' ? yes : no).focus())
     const done = v => { box.classList.remove('open'); yes.onclick = no.onclick = box.onpointerdown = box.onkeydown = null; resolve(v) }
     yes.onclick = () => done(input === undefined ? true : field.value)
     no.onclick = () => done(input === undefined ? false : null)
     box.onpointerdown = e => { if (e.target === box) done(input === undefined ? false : null) }
-    box.onkeydown = e => { if (e.key === 'Escape') { e.stopPropagation(); done(input === undefined ? false : null) } else if (e.key === 'Enter') { e.preventDefault(); yes.onclick() } }
+    box.onkeydown = e => { if (e.key === 'Escape') { e.stopPropagation(); done(input === undefined ? false : null) } else if (e.key === 'Enter') { e.preventDefault(); (document.activeElement === no ? no : yes).onclick() } }
   })
 }
 function copyText(text) {
@@ -5778,6 +5810,45 @@ if (window.__agentFlowApp && window.ipc) {
   const isBare = t => t === el('top') || t === el('ttl') || t === el('status') || t === el('statusText') || t === el('bar') || (t && t.classList && (t.classList.contains('top-main') || t.classList.contains('top-side') || (t.classList.contains('grow') && t.closest('#top'))))
   el('top').addEventListener('mousedown', e => { if (e.button === 0 && e.detail === 1 && isBare(e.target)) window.ipc.postMessage('drag') })
   el('top').addEventListener('dblclick', e => { if (isBare(e.target)) window.ipc.postMessage('max') })
+}
+
+// ------------------------------------------------- the Antigravity patch setting
+const AGY_PATCH_CHANGES = 'It changes Antigravity\'s app files, opens a debugging port that programs on this PC can use to control Antigravity, and adds a scheduled task that repairs the patch after updates.'
+function agyPatch(on) {
+  const headers = { 'content-type': 'application/json', 'x-flow-token': token }
+  return fetch('/api/agy-patch', on === undefined ? { headers } : { method: 'POST', headers, body: JSON.stringify({ on }) })
+    .then(r => r.json())
+    .catch(() => ({ ok: false, error: 'No answer from the editor\'s server.' }))
+}
+function agyPatchDone(j, on) {
+  if (!j.ok) toast(`Couldn't turn the Antigravity patch ${on ? 'on' : 'off'}: ${j.error || 'unknown error'}`)
+  else if (j.pending) toast(`Antigravity patch is ${on ? 'on' : 'off'}. Quit Antigravity to finish${on ? '; it reopens patched' : ''}.`)
+  else toast(`Antigravity patch is ${on ? 'on' : 'off'}.`)
+}
+// A task could not go straight into Antigravity: offer the patch when it is off.
+// "Not now" holds until the page reloads, so it doesn't ask on every send.
+let agyAsked = false
+async function suggestAgyPatch() {
+  if (agyAsked || el('ask').classList.contains('open')) return
+  agyAsked = true
+  const j = await agyPatch()
+  if (!j.ok || !j.supported || j.on) {
+    agyAsked = false
+    if (j.ok && j.on && j.pending) toast('Queued. Quit Antigravity once to finish turning the patch on.')
+    return
+  }
+  // Another dialog opened meanwhile: leave it alone and ask after the next send.
+  if (el('ask').classList.contains('open')) { agyAsked = false; return }
+  const yes = await ask({
+    title: 'Send tasks straight to Antigravity?',
+    text: `This task couldn't start in Antigravity because the Antigravity patch is off. It is queued for the chat's next turn. Turning the patch on lets later tasks start right away. ${AGY_PATCH_CHANGES} You can turn it off in Settings → General.`,
+    ok: 'Turn on', cancel: 'Not now',
+  })
+  if (!yes) return
+  agyAsked = false
+  toast('Turning the Antigravity patch on…')
+  agyPatchDone(await agyPatch(true), true)
+  if (settingsOpen && settingsTab === 'general') renderSettingsBody(true)
 }
 
 function isExternalSession(id) {
@@ -5819,6 +5890,7 @@ function run() {
         if (j && j.ok) { toast('Delivered to ' + label); return }
         send(t.length ? { op: 'run', task, files, targets: t } : { op: 'run', task, files })
         toast('Queued for ' + label)
+        if (!(j && j.error)) suggestAgyPatch()
       })
       .catch(() => {
         send(t.length ? { op: 'run', task, files, targets: t } : { op: 'run', task, files })

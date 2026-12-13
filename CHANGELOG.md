@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [0.1.25] - 2026-12-13
+
+- The Antigravity patch is now a setting, off by default: Settings → General → Antigravity → Patch Antigravity (or `af guard on|off`). While it is off, opening Agent Flow changes nothing in Antigravity and adds no scheduled task. Turning it off restores Antigravity's original files and removes the task. If Antigravity is open, the change waits until you quit it.
+- When a task can't go straight into Antigravity because the patch is off, a popup says what the patch changes and offers to turn it on. "Not now" holds until the editor reloads.
+- If v0.1.24 already patched Antigravity on your PC, the switch shows on and the patch stays until you turn it off.
+- Turning the patch on also starts the bridge that carries tasks into Antigravity. Before, it had to be started by hand.
+- Security: the patch no longer sets `remote-allow-origins=*` on Antigravity's debugging port, and the bridge and control ports refuse requests from web pages. Programs on this PC can still use them. An app that is already patched gets this the next time it quits.
+- Fixed: Antigravity steps with a model set failed, because `agy` wants the exact name ("Gemini 4 Neon (Medium)") and refuses a separate effort. The model and effort now map to that name.
+- Fixed: read-only Antigravity steps could not run commands such as `npm test`. They can now, and Antigravity's file-writing tools are denied. A shell command can still write files; the prompt tells the agent not to.
+- Fixed: `flow_run_agent` runs longer than 3 minutes were dropped by Antigravity while the agent kept working unseen. After 2 minutes the tool now returns a job id, and the new `flow_run_result` tool waits for the output or cancels the run. The default limit is 30 minutes, up from 5.
+- `HOST_VERSION` 27.
+
+## [0.1.24] - 2026-12-13
+
+- The Antigravity patch guard ships inside Agent Flow (`guard/`). `af open` patches Antigravity and adds a scheduled task that repairs the patch after updates; `af guard` runs the guard directly. 0.1.25 makes this a setting that is off by default.
+
 ## [0.1.23] - 2026-12-10
 
 - Smooth zoom: mouse-wheel zoom eases toward its target around the pointer (about 90% of the way in 160 ms) instead of jumping about 14% per notch. Quick notches add up, and the +/− buttons ease the same way around the center. Trackpad pinches still zoom directly, and reduced motion keeps zoom instant.

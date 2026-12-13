@@ -560,7 +560,7 @@ const TOOLS = [
   },
   {
     name: 'flow_run_agent',
-    description: 'Execute a one-shot prompt on a local coding agent (claude, antigravity, codex, opencode, dsh, cursor, zcode) and return its output.',
+    description: 'Execute a one-shot prompt on a local coding agent (claude, antigravity, codex, opencode, dsh, cursor, zcode) and return its output. A run longer than about 2 minutes returns a job id and keeps running: call flow_run_result with that id until it finishes.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -571,12 +571,55 @@ const TOOLS = [
         effort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max'], description: 'Optional reasoning effort.' },
         readOnly: { type: 'boolean', description: 'Run read-only / no file edits.' },
         cwd: { type: 'string', description: 'Working directory (defaults to current directory).' },
-        timeoutMs: { type: 'number', description: 'Optional timeout in milliseconds (default 300000).' },
+        timeoutMs: { type: 'number', description: 'Optional limit for the whole run in milliseconds (default 1800000).' },
       },
       required: ['runner', 'prompt'],
     },
   },
+  {
+    name: 'flow_run_result',
+    description: 'Wait for a flow_run_agent job and return its output. Waits up to about 2 minutes; if the job is still running, call it again with the same id.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        job: { type: 'string', description: 'The job id flow_run_agent returned.' },
+        cancel: { type: 'boolean', description: 'Stop the job instead of waiting.' },
+      },
+      required: ['job'],
+    },
+  },
 ]
+
+// Runs started by flow_run_agent. Antigravity drops an MCP call after 3 minutes, so a call
+// answers before that and the run goes on as a job that flow_run_result waits for.
+const JOB_WAIT_MS = Number(process.env.AGENT_FLOW_JOB_WAIT_MS) || 120_000
+const JOB_KEEP_MS = 60 * 60_000
+const jobs = new Map()
+let jobSeq = 0
+
+function startJob(opts) {
+  const ctl = new AbortController()
+  const job = { id: `job-${process.pid}-${++jobSeq}`, runner: opts.runner, ctl, res: null, at: Date.now(), doneAt: 0 }
+  job.promise = runLocalAgent({ ...opts, signal: ctl.signal })
+    .catch(err => ({ ok: false, code: 1, stdout: '', stderr: err instanceof Error ? err.message : String(err) }))
+    .then(res => { job.res = res; job.doneAt = Date.now() })
+  for (const [id, j] of jobs) if (j.doneAt && Date.now() - j.doneAt > JOB_KEEP_MS) jobs.delete(id)
+  jobs.set(job.id, job)
+  return job
+}
+
+async function jobReply(job) {
+  let timer
+  await Promise.race([job.promise, new Promise(r => { timer = setTimeout(r, JOB_WAIT_MS) })])
+  clearTimeout(timer)
+  if (!job.res) {
+    const secs = Math.round((Date.now() - job.at) / 1000)
+    return { content: [{ type: 'text', text: `Still running on ${job.runner} after ${secs}s. Job id: ${job.id}. Call flow_run_result with this id to wait for the output; do not start the run again.` }] }
+  }
+  const res = job.res
+  const out = [res.stdout, res.stderr ? `[stderr]\n${res.stderr}` : ''].filter(Boolean).join('\n\n') || `(exited with code ${res.code})`
+  return { isError: !res.ok, content: [{ type: 'text', text: out }] }
+}
 
 function sendRpc(msg) {
   process.stdout.write(`${JSON.stringify(msg)}\n`)
@@ -842,7 +885,7 @@ async function handleRequest(msg) {
     if (name === 'flow_run_agent') {
       const r = runnerOf(args.runner) || (String(args.runner).toLowerCase() === 'claude' ? 'claude' : undefined)
       if (!r) return respondError(id, -32602, `Unknown runner "${String(args.runner)}"`)
-      const res = await runLocalAgent({
+      return respond(id, await jobReply(startJob({
         runner: r,
         prompt: String(args.prompt || ''),
         system: typeof args.system === 'string' ? args.system : '',
@@ -850,13 +893,15 @@ async function handleRequest(msg) {
         effort: typeof args.effort === 'string' ? args.effort : '',
         readOnly: Boolean(args.readOnly),
         cwd: typeof args.cwd === 'string' && args.cwd ? args.cwd : process.cwd(),
-        timeoutMs: typeof args.timeoutMs === 'number' && args.timeoutMs > 0 ? args.timeoutMs : 300_000,
-      })
-      const out = [res.stdout, res.stderr ? `[stderr]\n${res.stderr}` : ''].filter(Boolean).join('\n\n') || `(exited with code ${res.code})`
-      return respond(id, {
-        isError: !res.ok,
-        content: [{ type: 'text', text: out }],
-      })
+        timeoutMs: typeof args.timeoutMs === 'number' && args.timeoutMs > 0 ? args.timeoutMs : 1_800_000,
+      })))
+    }
+
+    if (name === 'flow_run_result') {
+      const job = jobs.get(String(args.job || ''))
+      if (!job) return respond(id, { isError: true, content: [{ type: 'text', text: `No job "${String(args.job || '')}". Jobs end with the MCP server that started them.` }] })
+      if (args.cancel === true) job.ctl.abort()
+      return respond(id, await jobReply(job))
     }
 
     return respondError(id, -32601, `Unknown tool: ${String(name)}`)
@@ -866,6 +911,8 @@ async function handleRequest(msg) {
 }
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
+// The client is gone: nobody can collect these runs, so don't leave them working.
+rl.on('close', () => { for (const j of jobs.values()) if (!j.res) j.ctl.abort() })
 rl.on('line', line => {
   const trimmed = line.trim()
   if (!trimmed) return

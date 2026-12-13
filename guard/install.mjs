@@ -14,6 +14,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ensureConfig, readConfig, CONFIG_FILE, ROOT } from './config.mjs';
+import { setPatchSetting } from './setting.mjs';
 import {
   applyPatch, revertPatch, health, launchApp, log, GUARD_LOG, EXE, ASAR,
 } from './patch/lib-apply.mjs';
@@ -62,6 +63,7 @@ if (has('--uninstall')) {
     say('\nNot uninstalled.');
     process.exit(3);
   }
+  setPatchSetting(false); // before the revert, so a guard pass can't patch it again
   try {
     const b = revertPatch();
     pass('asar restored', b);
@@ -99,6 +101,9 @@ if (has('--check')) {
   process.exit(okAll ? 0 : 1);
 }
 
+// Running the installer is the person's yes. Set first: the waiter below stops when the setting is off.
+if (!has('--dry-run')) setPatchSetting(true);
+
 if (!h.patched || !h.patchUpToDate) {
   step(2, 'patch app.asar');
   if (h.patchVersion && !h.patchUpToDate) say(`  patch content changed (v${h.state?.patchVersion ?? '?'} -> v${h.patchVersion}) — re-applying`);
@@ -114,6 +119,7 @@ if (!h.patched || !h.patchUpToDate) {
       pass('patched', `${r.info.files} files, ${r.info.unpacked} unpacked, ${r.info.bytes} bytes`);
     } catch (e) {
       fail('patch', e.message);
+      if (!has('--dry-run')) setPatchSetting(false);
       say('\nNothing was installed. Fix the error above and re-run.');
       process.exit(1);
     }

@@ -986,6 +986,12 @@ impl Server {
                 let models = self.load_models(refresh);
                 send_json(&mut stream, &json!({ "ok": true, "models": models }));
             }
+            ("GET", "/api/agy-patch") => {
+                if !self.token_ok(header_token) {
+                    return send(&mut stream, 401, b"bad token", plain);
+                }
+                send_json(&mut stream, &self.agy_patch("status"));
+            }
             ("GET", "/api/state") => {
                 if !self.token_ok(header_token.or(query_token.as_deref())) {
                     return send(&mut stream, 401, b"bad token", plain);
@@ -1014,7 +1020,7 @@ impl Server {
                     std::process::exit(0);
                 });
             }
-            ("POST", path @ ("/api/hello" | "/api/deliver" | "/api/progress" | "/api/op" | "/api/state" | "/api/agy")) => {
+            ("POST", path @ ("/api/hello" | "/api/deliver" | "/api/progress" | "/api/op" | "/api/state" | "/api/agy" | "/api/agy-patch")) => {
                 if !self.token_ok(header_token) {
                     return send(&mut stream, 401, b"bad token", plain);
                 }
@@ -1025,6 +1031,19 @@ impl Server {
             }
             _ => send(&mut stream, 404, b"not found", plain),
         }
+    }
+
+    /// The "Patch Antigravity" setting: cli/agy-patch.mjs does the work and answers as JSON.
+    fn agy_patch(&self, action: &str) -> Value {
+        let script = self.dir.parent().unwrap_or(&self.dir).join("cli").join("agy-patch.mjs");
+        let mut cmd = Command::new("node");
+        cmd.arg(&script).arg(action).stdin(std::process::Stdio::null());
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        cmd.output()
+            .ok()
+            .and_then(|out| serde_json::from_slice::<Value>(&out.stdout).ok())
+            .unwrap_or_else(|| json!({ "ok": false, "error": "Couldn't run the patch script (is Node on PATH?)." }))
     }
 
     fn post(self: &Arc<Self>, stream: &mut TcpStream, path: &str, body: Value) {
@@ -1165,6 +1184,12 @@ impl Server {
                     "note": text(body.get("note"), 500),
                 }}));
                 send(stream, 204, b"", plain);
+            }
+            "/api/agy-patch" => {
+                let Some(on) = body.get("on").and_then(Value::as_bool) else {
+                    return send(stream, 400, b"missing on", plain);
+                };
+                return send_json(stream, &self.agy_patch(if on { "on" } else { "off" }));
             }
             "/api/agy" => {
                 let chat = text(body.get("chat"), 200);

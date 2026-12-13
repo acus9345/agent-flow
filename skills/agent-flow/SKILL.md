@@ -15,7 +15,8 @@ Use Agent Flow to view, edit, and execute node-based multi-agent workflows with 
 - `flow_step`: Report live progress (`running`, `done`, `failed`, `skipped`) for each step ID so the canvas lights up as you work.
 - `flow_peek`: Read another chat's recent messages, tool calls and subagents (Claude Code or Antigravity) to see what it is doing; leave `chat` out to list recent chats. CLI: `node cli/af.mjs peek [<chat>] [--last N]`.
 - `flow_runners`: Check which local coding agents are installed and ready on this machine.
-- `flow_run_agent`: Delegate a step to another local agent (`claude`, `antigravity`, `codex`, `opencode`, `dsh`, `cursor`, `zcode`).
+- `flow_run_agent`: Delegate a step to another local agent (`claude`, `antigravity`, `codex`, `opencode`, `dsh`, `cursor`, `zcode`). A run longer than about 2 minutes returns a job id and keeps going.
+- `flow_run_result`: Wait for that job's output (call again while it is still running), or stop it with `cancel: true`. Never start the same run twice.
 
 ## CLI Fallback (works in every agent shell, no MCP required)
 

@@ -453,6 +453,10 @@ const sse = (res) => {
 };
 
 const server = http.createServer(async (req, res) => {
+  // Web pages must not reach this: browsers mark their requests, local tools' carry neither header.
+  if (req.headers.origin || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'none') || !/^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(req.headers.host || '')) {
+    return json(res, 403, { error: 'forbidden' });
+  }
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
   const body = await readBody(req);
 

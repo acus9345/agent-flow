@@ -4,8 +4,11 @@
 //   node patch/guard.mjs --wait-exit     # wait for the app to quit, then repair
 //   node patch/guard.mjs --watch         # daemon: check every --interval seconds
 //   node patch/guard.mjs --status        # JSON health report
-//   node patch/guard.mjs --revert        # restore the pristine build
+//   node patch/guard.mjs --revert        # turn the setting off and restore the pristine build
 //   node patch/guard.mjs --install-task  # Scheduled Task: at logon + every 10 min
+//
+// Nothing is patched while the setting is off (../setting.mjs); a pass then undoes what
+// this install patched before, and removes its scheduled task.
 //
 // Exit codes: 0 healthy / repaired, 3 repair deferred (app still running), 1 error.
 import process from 'node:process';
@@ -16,8 +19,10 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 import { createRequire } from 'node:module';
 import {
-  health, applyPatch, revertPatch, waitForExit, launchApp, log, GUARD_LOG, ensureHiddenRunner, WORK,
+  health, applyPatch, revertPatch, waitForExit, launchApp, log, GUARD_LOG, ensureHiddenRunner, WORK, antigravityRunning, isPatched,
 } from './lib-apply.mjs';
+import { startBridge } from '../bridge.mjs';
+import { patchSetting, setPatchSetting, patchEnabled, SETTINGS_FILE, TASK } from '../setting.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -42,7 +47,40 @@ function report(tag) {
   return h;
 }
 
+// The setting is off: put Antigravity back, then stop coming back.
+function undo(tag) {
+  if (patchSetting() !== false) {
+    if (!has('--quiet')) console.log('The Antigravity patch is off. Turn it on with: af guard on');
+    return 0;
+  }
+  if (isPatched()) {
+    if (antigravityRunning()) {
+      log(`${tag} setting is off — the patch comes out when Antigravity quits`);
+      if (tag === 'once') armWaiter();
+      return 3;
+    }
+    try {
+      log(`${tag} setting is off — reverted: ${revertPatch()}`);
+    } catch (err) {
+      log(`${tag} revert FAILED: ${err.message}`);
+      console.error('revert failed:', err.message);
+      return 1;
+    }
+  }
+  removeTask();
+  return 0;
+}
+
+function removeTask() {
+  const { spawnSync } = require('node:child_process');
+  const run = (...args) => spawnSync('schtasks.exe', [...args, '/TN', TASK], { stdio: 'ignore', windowsHide: true, timeout: 20000 }).status;
+  if (run('/Query') === 0 && run('/Delete', '/F') !== 0) log('could not remove the scheduled task');
+}
+
 async function repair(tag) {
+  if (!patchEnabled()) return undo(tag);
+  // The scheduled pass is what brings the bridge back after a restart of the PC.
+  if (patchSetting() === true) await startBridge();
   const h = report(tag);
   if (h.patched && h.stateMatches && h.patchUpToDate) { ensureAgentFlowPatch(); return 0; }
 
@@ -143,8 +181,26 @@ function reapDuplicateWaiters() {
     return 0;
   }
 }
+
+/** A waiter from before the setting was turned off may run v0.1.24's code, which never undoes the patch. */
+function dropOldWaiter() {
+  try {
+    if (!waiterAlreadyRunning() || fs.statSync(WAITER_LOCK).mtimeMs > fs.statSync(SETTINGS_FILE).mtimeMs) return;
+    const pid = Number(fs.readFileSync(WAITER_LOCK, 'utf8').trim());
+    const { execFileSync } = require('node:child_process');
+    const line = execFileSync('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', ['-NoProfile', '-Command',
+      `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`], { encoding: 'utf8', windowsHide: true, timeout: 20000 });
+    if (!/guard\.mjs.*--wait-exit/.test(line)) return;
+    process.kill(pid);
+    fs.unlinkSync(WAITER_LOCK);
+  } catch (e) {
+    log('could not replace the old waiter: ' + e.message);
+  }
+}
+
 function armWaiter() {
   reapDuplicateWaiters();
+  if (!patchEnabled()) dropOldWaiter();
   if (waiterAlreadyRunning()) {
     log('deferred repair waiter already running; not starting another');
     return 0;
@@ -170,7 +226,9 @@ if (has('--status')) {
 
 if (has('--revert')) {
   try {
+    setPatchSetting(false);
     const b = revertPatch();
+    removeTask();
     log('reverted to ' + b);
     console.log('reverted from', b);
     process.exit(0);
@@ -181,12 +239,16 @@ if (has('--revert')) {
 }
 
 if (has('--install-task')) {
+  if (!patchEnabled()) {
+    console.error('The Antigravity patch is off. Turn it on with: af guard on');
+    process.exit(1);
+  }
   ensureHiddenRunner();
   const { spawnSync } = await import('node:child_process');
   const { fileURLToPath } = await import('node:url');
   const ps = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
   const scriptPath = fileURLToPath(new URL('./install-task.ps1', import.meta.url));
-  const r = spawnSync(ps, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+  const r = spawnSync(ps, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, '-TaskName', TASK],
     { stdio: 'inherit', windowsHide: true });
   process.exit(r.status ?? 1);
 }
@@ -219,10 +281,13 @@ if (has('--wait-exit')) {
   // exit even though the patch still looks healthy right now. Checking health
   // here was the bug that let 2.38.0 land unpatched.
   const updatePending = /^update/.test(reason);
-  if (h0.patched && h0.stateMatches && !updatePending) process.exit(0);
+  const enabled = patchEnabled();
+  const healthy = h0.patched && h0.stateMatches && h0.patchUpToDate;
+  if (enabled && healthy && !updatePending) process.exit(0);
+  if (!enabled && !h0.patched) process.exit(0);
 
   const wasRunning = h0.running;
-  if (!wasRunning && (h0.patched && h0.stateMatches)) process.exit(0);
+  if (enabled && !wasRunning && healthy) process.exit(0);
   rememberWaiter();
   log(`waiting for Antigravity to exit (reason=${reason}, ttl ${ttlMs / 60000} min)`);
   const exited = await waitForExit({ ttlMs, pollMs: 5000 });
@@ -231,7 +296,7 @@ if (has('--wait-exit')) {
     process.exit(3);
   }
   const code = await repair('wait-exit');
-  if (code === 0 && relaunch && wasRunning) {
+  if (code === 0 && relaunch && wasRunning && patchEnabled()) {
     await new Promise((r) => setTimeout(r, 1500));
     try {
       const pid = launchApp();

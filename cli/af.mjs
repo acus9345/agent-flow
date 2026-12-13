@@ -386,6 +386,7 @@ function showText(flow, state) {
 const HELP = `agent-flow CLI. Usage: node af.mjs [--chat <chat id>] <command>
 
   open                                start standalone server (if needed) and open the Agent Flow window
+  guard on|off|--status               let Agent Flow patch Antigravity so tasks start there right away (Windows, off by default)
   chats                               list chats in the store (default --chat is the active/viewed chat)
   runners                             list local coding agents detected on this machine
   peek [<chat>] [--last N]            read another chat's recent messages (Claude Code or Antigravity); no chat lists them
@@ -455,22 +456,21 @@ async function main() {
 
   if (cmd === 'open') {
     const ok = await startStandaloneDaemon(true)
-    // The patch guard ships inside Agent Flow: run it once (fast, no-op when
-    // healthy) and make sure its scheduled task exists, so a fresh install or an
-    // Antigravity update repairs itself without any extra package.
-    const guard = join(dirname(fileURLToPath(import.meta.url)), '..', 'guard', 'patch', 'guard.mjs')
-    if (existsSync(guard)) {
-      try {
-        spawnSync(process.execPath, [guard, '--once', '--quiet'], { windowsHide: true, timeout: 90000 })
-        const task = spawnSync('powershell.exe', ['-NoProfile', '-Command',
-          "(Get-ScheduledTask -TaskName 'AntigravityPatchGuard' -ErrorAction SilentlyContinue).State"],
-          { encoding: 'utf8', windowsHide: true, timeout: 20000 }).stdout?.trim()
-        if (task !== 'Ready' && task !== 'Running') {
-          spawnSync(process.execPath, [guard, '--install-task'], { windowsHide: true, timeout: 120000 })
-        }
-      } catch { }
-    }
+    // Only with the person's yes (Settings > General > Antigravity): keep the Antigravity
+    // patch, its scheduled task and its bridge in place. Does nothing while that is off.
+    try {
+      const { keepPatched } = await import('./agy-patch.mjs')
+      await keepPatched()
+    } catch { }
     return console.log(ok ? 'Agent Flow is running (http://127.0.0.1:4747).' : 'Started Agent Flow daemon.')
+  }
+
+  if (cmd === 'guard' && (rest[0] === 'on' || rest[0] === 'off')) {
+    const { patchStatus, turnOff, turnOn } = await import('./agy-patch.mjs')
+    const res = rest[0] === 'on' ? await turnOn() : await turnOff()
+    if (!res.ok) fail(res.error)
+    const wait = patchStatus().pending ? ' Quit Antigravity to finish.' : ''
+    return console.log(`Antigravity patch is ${rest[0]}.${wait}`)
   }
 
   if (cmd === 'guard') {

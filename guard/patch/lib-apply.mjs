@@ -35,7 +35,7 @@ export const MARK_UPDATER = '/* == agy-inject:updater == */';
 
 // Bump whenever the injections change: install/guard re-apply on mismatch even
 // if the marker strings are still present (old patch content, new toolkit).
-export const PATCH_VERSION = 4;
+export const PATCH_VERSION = 5;
 
 const read = (p) => fs.readFileSync(path.join(HERE, p), 'utf8');
 
@@ -228,6 +228,11 @@ export function applyPatch({ dryRun = false, refreshBaseline = false } = {}) {
 }
 
 export function revertPatch() {
+  // An update already replaced the patched build: copying the old baseline over it would break the app.
+  if (!isPatched()) {
+    writeState({ mode: 'reverted' });
+    return 'nothing to put back, the installed build is not patched';
+  }
   if (!fs.existsSync(BACKUP)) throw new Error('no backup at ' + BACKUP);
   fs.copyFileSync(BACKUP, ASAR);
   writeState({ mode: 'reverted' });

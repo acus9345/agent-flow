@@ -9,7 +9,7 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 
 const { detectLocalAgents, discoverLocalModels, runLocalAgent } = await import('../cli/run-local.mjs')
 const { itemsFrom, slim, splitBack } = await import('../hooks/transcript.ts')
@@ -979,6 +979,29 @@ const server = createServer((req, res) => {
     res.writeHead(204)
     res.end()
     setTimeout(() => process.exit(0), 50)
+    return
+  }
+  // The "Patch Antigravity" setting. Same contract as the Rust server's route.
+  if (u.pathname === '/api/agy-patch' && (req.method === 'GET' || req.method === 'POST')) {
+    let body = ''
+    req.setEncoding('utf8')
+    req.on('data', (chunk) => { body += chunk })
+    req.on('end', () => {
+      let on
+      try { on = JSON.parse(body || '{}').on } catch { }
+      if (req.method === 'POST' && typeof on !== 'boolean') {
+        res.writeHead(400)
+        res.end('missing on')
+        return
+      }
+      const action = req.method === 'GET' ? 'status' : on ? 'on' : 'off'
+      execFile(process.execPath, [join(HERE, '..', 'cli', 'agy-patch.mjs'), action], { windowsHide: true }, (err, stdout) => {
+        let out
+        try { out = JSON.parse(stdout) } catch { out = { ok: false, error: err ? err.message : 'no answer' } }
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(out))
+      })
+    })
     return
   }
   // agy-inject: hand a dock submission to the Antigravity conversation. Same

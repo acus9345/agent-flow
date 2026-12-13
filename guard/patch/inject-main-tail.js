@@ -56,6 +56,10 @@
             res.end(JSON.stringify(obj));
           } catch (_) { }
         };
+        // Web pages must not reach this: browsers mark their requests, the bridge's carry neither header.
+        if (req.headers.origin || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'none') || !/^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(req.headers.host || '')) {
+          return reply(403, { ok: false, error: 'forbidden' });
+        }
         try {
           if (req.method === 'GET' && req.url.startsWith('/windows')) {
             return reply(200, allContents().map(describe));

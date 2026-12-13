@@ -62,7 +62,7 @@ node cli/af.mjs arrange
 node cli/af.mjs help
 ```
 
-MCP tools exposed by `server/mcp-server.mjs`: `flow_open`, `flow_show`, `flow_edit`, `flow_step`, `flow_runners`, `flow_run_agent`.
+MCP tools exposed by `server/mcp-server.mjs`: `flow_open`, `flow_show`, `flow_edit`, `flow_step`, `flow_runners`, `flow_run_agent`, `flow_run_result`.
 
 ## Building the Windows desktop binaries (optional)
 

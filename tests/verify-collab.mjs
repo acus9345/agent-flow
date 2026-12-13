@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -246,6 +247,46 @@ const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = prompt
   assert.ok(fs.readFileSync(path.join(ROOT, 'cli', 'af.mjs'), 'utf8').includes("cmd === 'peek'"), 'af has peek')
   assert.ok(promptsMod.runSkillText().includes('Peeking: to see what another chat'), 'run rules mention peeking')
   console.log('PASS 12: peek (find, render, list, MCP, CLI, run rules)')
+}
+
+// 13. Antigravity: exact model names, read-only rules, long runs as jobs, and the patch setting
+{
+  const { buildInvocation, resolveAgyModel } = await import(pathToFileURL(path.join(ROOT, 'cli', 'run-local.mjs')).href)
+  const names = [['gemini-4-neon-high', 'Gemini 4 Neon (High)'], ['gemini-4-neon-medium', 'Gemini 4 Neon (Medium)'], ['gemini-4-neon-low', 'Gemini 4 Neon (Low)'], ['orch-neon', 'Orchestrator (Neon)']].map(([slug, label]) => ({ slug, label }))
+  for (const [model, effort, want] of [
+    ['Gemini 4 Neon', '', 'Gemini 4 Neon (Medium)'],
+    ['Gemini 4 Neon', 'high', 'Gemini 4 Neon (High)'],
+    ['Gemini 4 Neon', 'max', 'Gemini 4 Neon (High)'],
+    ['Gemini 4 Neon (Low)', '', 'Gemini 4 Neon (Low)'],
+    ['gemini-4-neon-low', 'high', 'Gemini 4 Neon (High)'],
+    ['Orchestrator (Neon)', 'low', 'Orchestrator (Neon)'],
+    ['Unknown Model', 'low', 'Unknown Model'],
+  ]) assert.equal(resolveAgyModel(model, effort, names), want, `${model} + ${effort}`)
+  assert.equal(resolveAgyModel('Gemini 4 Neon', 'high', []), 'Gemini 4 Neon (High)', 'no list: the usual name pattern')
+  assert.equal(resolveAgyModel('Orchestrator (Neon)', 'high', []), 'Orchestrator (Neon)')
+  const agy = { id: 'antigravity', path: 'agy' }
+  const ro = buildInvocation(agy, { prompt: 'x', model: 'Gemini 4 Neon', effort: 'medium', readOnly: true, timeoutMs: 1_800_000, agyNames: names }).args
+  assert.ok(!ro.includes('--effort') && ro[ro.indexOf('--model') + 1] === 'Gemini 4 Neon (Medium)')
+  assert.equal(ro[ro.indexOf('--print-timeout') + 1], '1800s', 'agy gets the same limit as the run')
+  assert.ok(!ro.includes('--dangerously-skip-permissions'), 'read-only never skips permissions')
+  const rules = JSON.parse(ro[ro.indexOf('--settings') + 1]).permissions
+  assert.ok(rules.allow.includes('command(*)') && rules.deny.includes('write_file(*)') && rules.deny.includes('edit_file(*)'))
+  const mcp = fs.readFileSync(path.join(ROOT, 'server', 'mcp-server.mjs'), 'utf8')
+  assert.ok(mcp.includes("name: 'flow_run_result'") && mcp.includes("if (name === 'flow_run_result')"), 'MCP server exposes flow_run_result')
+
+  const file = path.join(os.tmpdir(), `agent-flow-settings-${process.pid}.json`)
+  process.env.AGENT_FLOW_SETTINGS = file
+  fs.writeFileSync(file, '{"other":1}')
+  const s = await import(pathToFileURL(path.join(ROOT, 'guard', 'setting.mjs')).href)
+  assert.equal(s.patchSetting(), null)
+  s.setPatchSetting(true); assert.equal(s.patchEnabled(), true)
+  s.setPatchSetting(false); assert.equal(s.patchEnabled(), false)
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).other, 1, 'other settings are kept')
+  fs.rmSync(file)
+  const af = fs.readFileSync(path.join(ROOT, 'cli', 'af.mjs'), 'utf8')
+  assert.ok(!af.slice(af.indexOf("cmd === 'open'"), af.indexOf("cmd === 'guard'")).includes('guard.mjs'), 'af open only patches through the setting')
+  assert.ok(!fs.readFileSync(path.join(ROOT, 'guard', 'patch', 'inject-main-head.js'), 'utf8').includes("'remote-allow-origins'"))
+  console.log('PASS 13: Antigravity runner (models, read-only, jobs) and patch setting')
 }
 
 console.log('\nALL COLLABORATION TESTS PASSED')

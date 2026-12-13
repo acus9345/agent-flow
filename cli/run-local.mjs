@@ -128,24 +128,78 @@ export function detectLocalAgents() {
   return ['claude', 'antigravity', 'codex', 'opencode', 'dsh', 'cursor', 'zcode'].map(resolveRunner)
 }
 
-function discoverAgyModels(agyBin) {
+const AGY_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+const AGY_EFFORT_RE = /\s*\((Low|Medium|High|XHigh|Max)\)\s*$/i
+let agyNamesMemo = null
+
+/** The models agy accepts, as { slug, label }, e.g. "Gemini 4 Neon (Medium)". Asking takes seconds, so the answer is kept for an hour. */
+function agyModelNames(agyBin, { refresh = false } = {}) {
   if (!agyBin) return []
-  let out = ''
-  try {
-    execFileSync(agyBin, ['--model', '__agent_flow_probe__', '-p', 'hi'], { encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
-  } catch (err) {
-    out = String(err?.stdout || '') + '\n' + String(err?.stderr || '')
+  const cacheFile = join(HOME, '.agent-flow', 'agy-models.json')
+  if (!agyNamesMemo) {
+    try {
+      const kept = JSON.parse(readFileSync(cacheFile, 'utf8'))
+      if (Number.isFinite(kept.at) && Array.isArray(kept.names) && kept.names.every(n => typeof n?.label === 'string' && typeof n?.slug === 'string')) agyNamesMemo = kept
+    } catch {}
   }
-  const idx = out.indexOf('Available models:')
-  if (idx < 0) return []
-  const lines = out.slice(idx + 'Available models:'.length).split(/\r?\n/)
+  if (!refresh && agyNamesMemo && Date.now() - agyNamesMemo.at < 3_600_000) return agyNamesMemo.names
+  let names = []
+  try {
+    const out = execFileSync(agyBin, ['models'], { encoding: 'utf8', timeout: 12_000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+    names = out.split(/\r?\n/).map(l => l.split('\t')).filter(p => p.length === 2 && p[0].trim() && p[1].trim()).map(p => ({ slug: p[0].trim(), label: p[1].trim() }))
+  } catch {}
+  if (!names.length) {
+    // An agy without the `models` command still lists them when refusing a made-up one.
+    let out = ''
+    try {
+      execFileSync(agyBin, ['--model', '__agent_flow_probe__', '-p', 'hi'], { encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+    } catch (err) {
+      out = String(err?.stdout || '') + '\n' + String(err?.stderr || '')
+    }
+    const idx = out.indexOf('Available models:')
+    for (const raw of idx < 0 ? [] : out.slice(idx + 'Available models:'.length).split(/\r?\n/)) {
+      if (!/^\s+\S/.test(raw)) { if (names.length) break; continue }
+      names.push({ slug: '', label: raw.trim() })
+    }
+  }
+  if (!names.length) return agyNamesMemo?.names || []
+  agyNamesMemo = { at: Date.now(), names }
+  try {
+    mkdirSync(dirname(cacheFile), { recursive: true })
+    writeFileSync(cacheFile, JSON.stringify(agyNamesMemo))
+  } catch {}
+  return names
+}
+
+/**
+ * The exact name agy takes for a model and effort. agy sells each effort as its own model
+ * ("Gemini 4 Neon (Medium)") and refuses both the bare name and --effort beside it.
+ */
+export function resolveAgyModel(model, effort, names) {
+  const m = String(model || '').trim()
+  if (!m) return ''
+  const lower = m.toLowerCase()
+  const exact = names.find(n => n.label.toLowerCase() === lower || n.slug.toLowerCase() === lower)
+  const full = exact ? exact.label : m
+  const base = full.replace(AGY_EFFORT_RE, '').trim()
+  const own = (full.match(AGY_EFFORT_RE)?.[1] || '').toLowerCase()
+  const want = AGY_EFFORTS.indexOf(String(effort || own || 'medium').toLowerCase())
+  // No list to check against: the usual pattern is the best guess, the bare name never works.
+  if (!names.length && !/\(|^[a-z0-9.-]+$/.test(base)) return `${base} (${['Low', 'Medium', 'High', 'XHigh', 'Max'][want]})`
+  const variants = names
+    .filter(n => AGY_EFFORT_RE.test(n.label) && n.label.replace(AGY_EFFORT_RE, '').trim().toLowerCase() === base.toLowerCase())
+    .map(n => ({ label: n.label, rank: AGY_EFFORTS.indexOf(n.label.match(AGY_EFFORT_RE)[1].toLowerCase()) }))
+    .sort((x, y) => x.rank - y.rank)
+  if (!variants.length) return full
+  // The asked effort, else the closest one below it, else the lowest there is.
+  return (variants.filter(v => v.rank <= want).pop() || variants[0]).label
+}
+
+function discoverAgyModels(agyBin, refresh) {
   const seen = new Set()
   const models = []
-  for (const raw of lines) {
-    if (!/^\s+\S/.test(raw)) { if (models.length) break; continue }
-    const full = raw.trim()
-    if (!full) continue
-    const base = full.replace(/\s*\((Low|Medium|High|XHigh|Max)\)\s*$/i, '').trim()
+  for (const { label } of agyModelNames(agyBin, { refresh })) {
+    const base = label.replace(AGY_EFFORT_RE, '').trim()
     if (!base || seen.has(base)) continue
     seen.add(base)
     models.push({ runner: 'antigravity', value: base, label: base })
@@ -317,7 +371,7 @@ export function discoverLocalModels({ refresh = false } = {}) {
   }
   const agents = Object.fromEntries(detectLocalAgents().map(a => [a.id, a]))
   const out = []
-  if (agents.antigravity?.installed) out.push(...discoverAgyModels(agents.antigravity.path))
+  if (agents.antigravity?.installed) out.push(...discoverAgyModels(agents.antigravity.path, refresh))
   if (agents.claude?.installed) {
     out.push(
       { runner: 'claude', value: 'opus', label: 'Opus' },
@@ -339,7 +393,7 @@ export function discoverLocalModels({ refresh = false } = {}) {
 }
 
 /** Builds { command, args, stdin, shell } for running a one-shot prompt on a local agent. */
-function buildInvocation(info, { prompt, model, effort, readOnly, conversationId = '' }) {
+export function buildInvocation(info, { prompt, model, effort, readOnly, conversationId = '', timeoutMs = 300_000, agyNames }) {
   const m = model && !/^(inherit|default|)$/i.test(model) ? model : ''
   const e = effort && /^(low|medium|high|xhigh|max)$/i.test(effort) ? effort.toLowerCase() : ''
   // Map Claude shorthand aliases only for Claude; pass explicit model ids straight through for other runtimes.
@@ -368,14 +422,13 @@ function buildInvocation(info, { prompt, model, effort, readOnly, conversationId
     case 'antigravity': {
       const args = []
       if (uuidOk) args.push('--conversation', String(conversationId).trim())
-      args.push('-p', prompt, '--print-timeout', '300s')
-      if (readOnly) {
-        args.push('--mode', 'plan')
-      } else {
-        args.push('--mode', 'auto', '--dangerously-skip-permissions')
-      }
-      if (extModel) args.push('--model', extModel)
-      if (e) args.push('--effort', e)
+      args.push('-p', prompt, '--print-timeout', `${Math.ceil(timeoutMs / 1000)}s`, '--mode', 'auto')
+      // Headless agy denies whatever it would have to ask about. Read-only allows commands
+      // (tests, git diff) and denies its file-writing tools; plan mode did the opposite.
+      if (readOnly) args.push('--settings', JSON.stringify({ permissions: { allow: ['command(*)', 'read_file(*)'], deny: ['write_file(*)', 'edit_file(*)'] } }))
+      else args.push('--dangerously-skip-permissions')
+      if (extModel) args.push('--model', resolveAgyModel(extModel, e, agyNames || (!e && AGY_EFFORT_RE.test(extModel) ? [] : agyModelNames(info.path))))
+      else if (e) args.push('--effort', e)
       return { command: info.path, args, stdin: '' }
     }
     case 'opencode': {
@@ -484,7 +537,7 @@ function killProcessTree(child) {
 }
 
 /** Runs a one-shot prompt on a local coding agent and returns { ok, code, stdout, stderr }. */
-export async function runLocalAgent({ runner = 'claude', prompt = '', system = '', model = '', effort = '', readOnly = false, claudeMemory = true, conversationId = '', cwd = process.cwd(), timeoutMs = 300_000 }) {
+export async function runLocalAgent({ runner = 'claude', prompt = '', system = '', model = '', effort = '', readOnly = false, claudeMemory = true, conversationId = '', cwd = process.cwd(), timeoutMs = 300_000, signal }) {
   const info = resolveRunner(runner)
   if (!info.installed) {
     return {
@@ -500,7 +553,7 @@ export async function runLocalAgent({ runner = 'claude', prompt = '', system = '
   const execOnce = convId => {
     let inv
     try {
-      inv = buildInvocation(info, { prompt: fullPrompt, model, effort, readOnly, conversationId: convId })
+      inv = buildInvocation(info, { prompt: fullPrompt, model, effort, readOnly, conversationId: convId, timeoutMs })
     } catch (err) {
       return Promise.resolve({ ok: false, code: 1, stdout: '', stderr: err instanceof Error ? err.message : String(err) })
     }
@@ -519,12 +572,18 @@ export async function runLocalAgent({ runner = 'claude', prompt = '', system = '
       let stdout = ''
       let stderr = ''
       let done = false
-      const timer = setTimeout(() => {
+      const stop = (code, why) => {
         if (done) return
         done = true
+        clearTimeout(timer)
         killProcessTree(child)
-        resolve({ ok: false, code: 124, stdout, stderr: (stderr ? stderr + '\n' : '') + `Timed out after ${Math.round(timeoutMs / 1000)}s` })
-      }, timeoutMs)
+        resolve({ ok: false, code, stdout, stderr: (stderr ? stderr + '\n' : '') + why })
+      }
+      const timer = setTimeout(() => stop(124, `Timed out after ${Math.round(timeoutMs / 1000)}s`), timeoutMs)
+      if (signal) {
+        if (signal.aborted) stop(130, 'Stopped.')
+        else signal.addEventListener('abort', () => stop(130, 'Stopped.'), { once: true })
+      }
 
       child.stdout.setEncoding('utf8')
       child.stderr.setEncoding('utf8')
@@ -547,7 +606,7 @@ export async function runLocalAgent({ runner = 'claude', prompt = '', system = '
     })
   }
   const first = await execOnce(conversationId)
-  if (!first.ok && info.id === 'antigravity' && conversationId) {
+  if (!first.ok && info.id === 'antigravity' && conversationId && !signal?.aborted) {
     // If resuming the active GUI conversation failed (e.g. locked or unavailable), fall back to a fresh headless turn.
     return execOnce('')
   }

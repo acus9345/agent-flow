@@ -112,7 +112,7 @@ const CHECK_IN_MS = 1_500
 // Raise it whenever the server or the ops change: a session running newer code
 // takes the editor over from one that runs older code (only the session that
 // edits the mod reloads it; the others keep the code they started with).
-const HOST_VERSION = 26
+const HOST_VERSION = 27
 let isTakingOver = false
 let link: { port: number; token: string } | undefined
 let sessionId = ''
@@ -934,7 +934,7 @@ async function loadCatalogModels($: $, refresh = false): Promise<void> {
   }
   try {
     const script = `${$.plugin.root}/cli/run-local.mjs`
-    const res = await $.process.run(['node', script, '--models', '--json', ...(refresh ? ['--refresh'] : [])], { timeoutMs: 12_000 })
+    const res = await $.process.run(['node', script, '--models', '--json', ...(refresh ? ['--refresh'] : [])], { timeoutMs: 45_000 })
     const list = parseList(String(res.stdout || '[]'))
     if (list.length > 0 || refresh) availableCatalogModels = list
   } catch {
