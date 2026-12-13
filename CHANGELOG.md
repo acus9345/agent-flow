@@ -1,6 +1,17 @@
 # Changelog
 
-## [Unreleased]
+## [0.1.27] - 2026-12-14
+
+- Agents no longer preload every installed skill. Before, each step and squad agent (except Haiku) started with all of them in full, about 145k extra tokens per agent on a PC with many skills. Now none are preloaded, the run rules tell the main agent to pick the few a job needs (`--skills a,b`), and an agent can still open any skill itself. Skills or a preload switch you set yourself on an agent are kept.
+- `af ... --skills a,b|all` also turns preloading on, and `--skills none` turns it off. `af show` and `flow_show` list preloaded skills only where there are some.
+- Reviews now check test coverage: builders write a test for each requirement and say which test covers what, and the reviewer fails the step when a requirement has none. Before, a step could pass with tests missing.
+- Auto mode now starts from one agent and adds more only for a named reason: a costly mistake the tests could miss, an unclear cause, or work too big for one agent. In our benchmark, one agent got the same full marks as bigger charts in less time and for less than half the cost. The Small change template is now called One agent, and Feature is called Build and review.
+- New template: Feature in parallel parts (`parallel-feature`), for work too big for one agent.
+- The built-in templates run their checks with a shell step instead of an agent. A shell step with a job but no command finds the project's own test commands when it runs, and its pass and fail wires are described by exit code.
+- After a fix, the reviewer checks the fix and the issues it answers instead of every file again. The full test suite still runs first.
+- The main agent skips the written plan when the spec already sets the modules, and Build and review no longer has a separate plan step.
+- `af template use` sets a whole chart up in one command: `--task` or `<step>="<its task>"` fill in the tasks, `--without` drops steps, `part-c="..."` adds a parallel builder, `--start` reports the first steps as running. It prints the chart, so no `show` is needed. `af step` takes several steps at once, and `--end` also ends the run. Before, an agent could spend two minutes on this.
+- Fixed: `af rm` on a review step could rewire "the checks passed" to the fix step.
 
 ## [0.1.26] - 2026-12-13
 

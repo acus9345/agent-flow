@@ -289,4 +289,121 @@ const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = prompt
   console.log('PASS 13: Antigravity runner (models, read-only, jobs) and patch setting')
 }
 
+// 14. Skills: none preloaded until picked; the main agent is told to pick
+{
+  const { preloadSkillsOn } = await import(pathToFileURL(path.join(ROOT, 'hooks', 'flow.ts')).href)
+  assert.equal(preloadSkillsOn({ model: 'opus' }), false, 'off by default')
+  assert.equal(preloadSkillsOn({ model: 'haiku', skills: ['a'] }), true, 'picking a skill turns it on')
+  assert.equal(preloadSkillsOn({ model: 'opus', skills: [] }), false)
+  assert.equal(preloadSkillsOn({ model: 'opus', preloadSkills: false, skills: ['a'] }), false)
+  assert.equal(preloadSkillsOn({ model: 'opus', preloadSkills: true }), true, 'an explicit choice is kept')
+  const md = promptsMod.runSkillText()
+  assert.ok(md.includes('you decide what each one needs') && md.includes("Pick each agent's skills yourself"))
+  console.log('PASS 14: skills are picked per agent, none by default')
+}
+
+// 15. Checks run as a shell step, reviews check coverage, separate modules build in parallel
+{
+  const { builtInTemplates, normalizeFlow, shellLabel } = await import(pathToFileURL(path.join(ROOT, 'hooks', 'flow.ts')).href)
+  const list = builtInTemplates()
+  for (const t of list) {
+    const v = t.nodes.find(n => n.id === 'verify')
+    if (v) assert.equal(v.kind, 'shell', t.id + ': checks need no agent')
+    const r = t.nodes.find(n => n.id === 'review')
+    if (r) assert.ok(r.prompt.includes('test coverage') && r.prompt.includes('blocking issue'), t.id + ': review checks coverage')
+    const ids = new Set(t.nodes.map(n => n.id))
+    for (const e of t.edges) assert.ok(ids.has(e.from) && ids.has(e.to), t.id + ': wires join real steps')
+  }
+  const par = list.find(t => t.id === 'parallel-feature')
+  assert.deepEqual(par.edges.filter(e => e.from === 'plan').map(e => e.to), ['part-a', 'part-b'])
+  assert.ok(par.nodes.filter(n => n.id.startsWith('part-')).every(n => !n.readOnly && n.kind === 'subagent'), 'builders can edit')
+  const shell = over => promptsMod.workflowText(normalizeFlow({ nodes: [{ id: 'v', title: 'Checks', kind: 'shell', ...over }], edges: [] }))
+  assert.ok(shell({ task: 'Run the tests.' }).includes('whose command is not set yet: Run the tests.'), 'a job without a command is looked up')
+  assert.ok(shell({}).includes('a shell step with no command'), 'no job and no command is skipped')
+  assert.ok(shell({ task: 'Run the tests.', command: 'npm test' }).includes('Command: npm test'))
+  assert.equal(shellLabel({ command: '', task: '' }), 'no command yet')
+  const md = promptsMod.runSkillText()
+  for (const s of ['never an agent', 'FAIL when one that can be tested has no test', 'Split the building only when']) assert.ok(md.includes(s), s)
+  console.log('PASS 15: shell checks, coverage review, parallel parts')
+}
+
+// 16. A shell step's wires go by its exit code; fixes get a short review; no needless plan
+{
+  const { builtInTemplates, normalizeFlow } = await import(pathToFileURL(path.join(ROOT, 'hooks', 'flow.ts')).href)
+  for (const t of builtInTemplates().filter(t => t.nodes.some(n => n.kind === 'shell'))) {
+    const text = promptsMod.workflowText(normalizeFlow({ nodes: t.nodes, edges: t.edges }))
+    assert.ok(text.includes('(Run the checks) if it passed (exit code 0)'), t.id + ': shell wire goes by exit code')
+    assert.ok(!/\(Run the checks\) if [^;.]*VERDICT/.test(text), t.id + ': no verdict line expected from a shell step')
+    assert.ok(text.includes('(Review the diff) if it failed or found bugs (its report ends with VERDICT: FAIL)') || t.id === 'bug-fix', t.id + ': agents keep their verdict')
+  }
+  const md = promptsMod.runSkillText()
+  for (const s of ['Reviewing a fix:', 'Skip the written plan when the spec already sets the modules']) assert.ok(md.includes(s), s)
+  console.log('PASS 16: exit-code wires, short re-reviews, no needless plan')
+}
+
+// 17. One agent is the default; teams need a reason
+{
+  const { builtInTemplates } = await import(pathToFileURL(path.join(ROOT, 'hooks', 'flow.ts')).href)
+  const [first] = builtInTemplates()
+  assert.equal(first.id, 'small-change')
+  assert.equal(first.nodes.length, 1)
+  assert.ok(first.use.startsWith('The default'))
+  const md = promptsMod.runSkillText()
+  assert.ok(md.includes('and from one agent') && md.includes('merely splits into parts is not a reason'))
+  console.log('PASS 17: one agent by default')
+}
+
+// 18. One command sets a chart up: template use with tasks, steps left out, extra parts and progress
+{
+  const { spawn, spawnSync } = await import('node:child_process')
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-flow-cli-'))
+  const mod = path.join(home, 'mod')
+  for (const d of ['cli', 'hooks', 'server', 'guard']) fs.cpSync(path.join(ROOT, d), path.join(mod, d), { recursive: true })
+  fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(mod, 'package.json'))
+  fs.rmSync(path.join(mod, 'server', 'live.json'), { force: true })
+  const port = 20000 + (process.pid % 20000)
+  const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), AGENT_FLOW_PORT: String(port), AGY_DISABLE_BRIDGE: '1' }
+  const server = spawn(process.execPath, [path.join(mod, 'server', 'standalone.mjs')], { env, stdio: 'ignore', windowsHide: true })
+  try {
+    for (let i = 0; i < 150; i += 1) {
+      if (await fetch(`http://127.0.0.1:${port}/api/health`).then(r => r.status < 500, () => false)) break
+      await new Promise(r => setTimeout(r, 100))
+    }
+    const af = (...args) => spawnSync(process.execPath, [path.join(mod, 'cli', 'af.mjs'), '--chat', 'cli-test', ...args], { env, encoding: 'utf8' })
+    const chart = () => JSON.parse(af('show', '--json').stdout)
+    const wires = f => f.edges.map(e => `${e.from}>${e.to}:${e.when.includes('FAIL') ? 'fail' : e.when.includes('PASS') ? 'pass' : ''}`)
+
+    let r = af('template', 'use', 'small-change', '--task', 'Fix a = b', '--start')
+    assert.equal(r.status, 0, r.stderr)
+    assert.ok(r.stdout.includes('[do] running'))
+    assert.equal(chart().nodes[0].task, 'Fix a = b')
+    assert.ok(af('step', 'do', 'done', '--end').stdout.includes('[do] done, workflow done'))
+
+    r = af('template', 'use', 'parallel-feature', '--without', 'plan', 'part-a=csv', 'part-b=filter', 'part-c=x = y', '--start')
+    assert.equal(r.status, 0, r.stderr)
+    const f = chart()
+    const c = f.nodes.find(n => n.task === 'x = y')
+    assert.ok(c && c.title === 'Build part C' && c.kind === 'subagent' && !c.readOnly, 'part-c is a builder')
+    assert.ok(!f.nodes.some(n => n.id === 'plan') && wires(f).includes(`${c.id}>join:`) && f.edges.every(e => e.from !== 'plan'))
+    assert.equal((r.stdout.match(/\] and \[/g) || []).length, 2, 'all three builders start')
+
+    af('template', 'use', 'feature', '--start', 'build=after the flag')
+    assert.equal(chart().nodes.find(n => n.id === 'build').task, 'after the flag', '--start takes no value')
+    af('template', 'use', 'feature', '--without', 'review')
+    const w = wires(chart())
+    assert.ok(w.includes('verify>fix:fail') && !w.includes('verify>fix:pass'), 'leaving the review out keeps "fix if the checks fail"')
+
+    const before = JSON.stringify(chart())
+    for (const bad of [['--without', 'nope'], ['nope=x'], ['build'], ['--without', 'build,verify,review,fix']]) assert.equal(af('template', 'use', 'feature', ...bad).status, 1, bad.join(' '))
+    assert.equal(JSON.stringify(chart()), before, 'a typo changes nothing')
+    assert.ok(af('step', 'build', 'done', 'verify', 'running').stdout.includes('[build] done, [verify] running'))
+    assert.equal(af('step', 'build').status, 1)
+  } finally {
+    server.kill()
+    await new Promise(r => setTimeout(r, 300))
+    try { fs.rmSync(home, { recursive: true, force: true }) } catch {}
+  }
+  console.log('PASS 18: one-command chart setup')
+}
+
 console.log('\nALL COLLABORATION TESTS PASSED')

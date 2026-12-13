@@ -31,7 +31,7 @@ node "<AF>/cli/af.mjs" show
 node "<AF>/cli/af.mjs" runners
 
 # Edit workflow & subagent prompts live
-node "<AF>/cli/af.mjs" set <step> --prompt "You are a strict reviewer..." --runner codex --preload-skills on
+node "<AF>/cli/af.mjs" set <step> --prompt "You are a strict reviewer..." --runner codex
 node "<AF>/cli/af.mjs" squad set-agent core-team Worker --role "Implement changes..." --runner antigravity
 node "<AF>/cli/af.mjs" agents <step> set <name> --role "..." --runner dsh
 node "<AF>/cli/af.mjs" arrange

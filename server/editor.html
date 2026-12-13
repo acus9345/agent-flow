@@ -2227,7 +2227,7 @@ function whoText(n) {
   if (n.kind === 'main') return 'main agent'
   if (n.kind === 'advisor') return parts(n).length ? 'advisor: ' + parts(n).map(p => p.name).join(', ') : 'advisor: no agents yet'
   if (n.kind === 'report') return parts(n).length ? 'report to: ' + parts(n).map(p => p.name).join(', ') : 'report: no agents yet'
-  if (n.kind === 'shell') return 'shell: ' + (n.command || 'no command yet')
+  if (n.kind === 'shell') return 'shell: ' + (n.command || (n.task ? 'finds the command: ' + n.task : 'no command yet'))
   if (n.kind === 'squad') {
     const q = squads().find(x => x.id === n.squad)
     if (!q) return 'squad: none chosen'
@@ -3171,7 +3171,7 @@ function agentEditor(q, a, i) {
   ro.addEventListener('change', () => sqSend({ op: 'squad-agent', action: 'patch', squad: q.id, index: i, set: { readOnly: ro.checked } }, () => { a.readOnly = ro.checked }))
   const pre = box.querySelector('[data-af=preloadSkills]')
   pre.checked = preloadSkillsOn(a)
-  box.querySelector('.r.pre').title = 'Loads installed skills into this agent before turn 1 (default on, off for Haiku). Pick skills one by one in Settings.'
+  box.querySelector('.r.pre').title = 'Loads installed skills into this agent before turn 1. Off by default: the main agent picks what a step needs. Pick skills one by one in Settings.'
   pre.addEventListener('change', () => sqSend({ op: 'squad-agent', action: 'patch', squad: q.id, index: i, set: { preloadSkills: pre.checked } }, () => { a.preloadSkills = pre.checked }))
   const mem = box.querySelector('[data-af=shareMemory]')
   mem.checked = a.shareMemory !== false
@@ -4192,7 +4192,7 @@ function subEditor(n) {
   ro.addEventListener('change', () => patch(n.id, { readOnly: ro.checked }))
   const pre = box.querySelector('[data-sf=preloadSkills]')
   pre.checked = preloadSkillsOn(n)
-  box.querySelector('.r.pre').title = 'Loads installed skills into this subagent before turn 1 (default on, off for Haiku). Pick skills one by one in Settings.'
+  box.querySelector('.r.pre').title = 'Loads installed skills into this subagent before turn 1. Off by default: the main agent picks what a step needs. Pick skills one by one in Settings.'
   pre.addEventListener('change', () => patch(n.id, { preloadSkills: pre.checked }))
   const mem = box.querySelector('[data-sf=shareMemory]')
   mem.checked = n.shareMemory !== false
@@ -4353,8 +4353,8 @@ async function confirmRuntimeSwitch(prevRunner, nextRunner, agentName) {
     ok: `Switch to ${runnerShort(to)}`,
   })
 }
-const isHaikuModel = m => /haiku/i.test(m || '')
-const preloadSkillsOn = a => (a && typeof a.preloadSkills === 'boolean' ? a.preloadSkills : !isHaikuModel(a && a.model))
+// Off until skills are picked for the agent, as preloadSkillsOn in hooks/flow.ts.
+const preloadSkillsOn = a => (a && typeof a.preloadSkills === 'boolean' ? a.preloadSkills : !!(a && Array.isArray(a.skills) && a.skills.length))
 const availSkills = () => (S && Array.isArray(S.skills) ? S.skills : [])
 const discoverList = () => (S && Array.isArray(S.discover) ? S.discover : [])
 
@@ -5137,7 +5137,6 @@ function renderSettingsBody(keepScroll) {
     ? `${target.squad.name} · ${a.runner && a.runner !== 'claude' ? runnerShort(a.runner) + ' · ' : ''}${a.model}${a.effort ? ' · ' + a.effort : ''}`
     : `Subagent · ${a.runner && a.runner !== 'claude' ? runnerShort(a.runner) + ' · ' : ''}${a.model}${a.effort ? ' · ' + a.effort : ''}`
   const isOn = preloadSkillsOn(a)
-  const isDefHaiku = isHaikuModel(a.model)
   const all = skillsForAgent(a)
   const allNames = all.map(s => s.name)
   const enabled = enabledSkillSet(a)
@@ -5228,11 +5227,9 @@ function renderSettingsBody(keepScroll) {
     </div>`
   wrap.querySelector('.st-av').textContent = initials(agentName)
   wrap.querySelector('.st-name').textContent = agentName
-  wrap.querySelector('.set-pill').textContent = isDefHaiku ? 'default off (Haiku)' : 'default on'
+  wrap.querySelector('.set-pill').textContent = hasCustomOverride ? 'custom' : 'default'
   wrap.querySelector('.set-sub').textContent = subtitle
-  wrap.querySelectorAll('.set-row-desc')[1].textContent = isDefHaiku
-    ? 'Off by default for Haiku to keep it fast and light. Turn on to preload skills before turn 1.'
-    : 'On by default for this model. Preloads the selected skills before turn 1.'
+  wrap.querySelectorAll('.set-row-desc')[1].textContent = 'Off by default: the main agent decides what a step needs, and the agent can open any skill itself. On: loads the skills picked below in full each time the agent starts, or all of them when none are picked.'
   body.appendChild(wrap)
 
   const agRun = el('agRunner')

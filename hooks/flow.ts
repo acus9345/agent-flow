@@ -153,8 +153,14 @@ function edge(from: string, to: string, kind: EdgeKind, fields: Partial<FlowEdge
   return { from, to, kind, when: '', max: 2, onLimit: 'ask', payload: '', askBack: true, ...fields }
 }
 
-const PASS = WHEN_PRESETS[1]?.when ?? ''
-const FAIL = WHEN_PRESETS[2]?.when ?? ''
+export const PASS = WHEN_PRESETS[1]?.when ?? ''
+export const FAIL = WHEN_PRESETS[2]?.when ?? ''
+
+/** A wire's condition in words. A shell step writes no report, so its pass and fail are its exit code. */
+export function whenWords(when: string, from?: { kind: NodeKind }): string {
+  if (from?.kind !== 'shell') return when
+  return when === PASS ? 'it passed (exit code 0)' : when === FAIL ? 'it failed (any other exit code than 0)' : when
+}
 
 /** The squad a new flow starts with, to show what one is. */
 export function exampleSquad(): Squad {
@@ -309,17 +315,15 @@ function uniqueId(flow: Flow, wanted: string): string {
   }
 }
 
-/** True when a model alias/id is a Haiku model. */
-export function isHaikuModel(model: string): boolean {
-  return /haiku/i.test(model)
+/**
+ * Whether an agent starts with skills already loaded. Off until skills are picked for it: every
+ * preloaded skill is read in full on each spawn, and an agent can open a skill itself when it needs one.
+ */
+export function preloadSkillsOn(a: { preloadSkills?: boolean; skills?: string[] }): boolean {
+  return a.preloadSkills ?? (a.skills !== undefined && a.skills.length > 0)
 }
 
-/** Whether Claude's skills should be preloaded for an agent (default on, except Haiku). */
-export function preloadSkillsOn(a: { model: string; preloadSkills?: boolean }): boolean {
-  return a.preloadSkills !== undefined ? a.preloadSkills : !isHaikuModel(a.model)
-}
-
-/** Validates an optional list of skill names (`null` clears back to undefined = all skills). */
+/** Validates an optional list of skill names (`null` clears back to undefined = none picked). */
 function skillsFrom(raw: unknown, fallback?: string[]): string[] | undefined {
   if (raw === null) return undefined
   if (raw === undefined) return fallback
@@ -640,15 +644,13 @@ function libraryFrom(raw: unknown): SavedBlock[] {
 
 export const MAX_TEMPLATES = 24
 
-const VERIFY_PROMPT = `Run the project's tests, linters and type-check (find the commands in its README, package files or CI config). Do not change any files.
-
-Report each command with its exit code, and quote the relevant lines of any failure.
-
-End your report with exactly one line: VERDICT: PASS or VERDICT: FAIL.`
-
 const REVIEW_PROMPT = `Review the changed code (git diff) for bugs, edge cases, security problems and missing tests. Do not change any files.
 
+Then check test coverage: list every requirement and test area the task or its spec names, with the test that covers each. One with no test that would fail if it broke is a blocking issue; passing tests alone do not show this. Only note it as minor when the project has no tests or the change is not something a test can check, such as wording or styling.
+
 List blocking issues first, each with file:line and a fix; then minor ones.
+
+When you are asked to review a fix, check only the fix, the issues it answers and the code that calls what it changed. Say if it needs a full review again.
 
 End your report with exactly one line: VERDICT: PASS (no blocking issues) or VERDICT: FAIL.`
 
@@ -658,14 +660,15 @@ End your report with exactly one line: VERDICT: PASS (no blocking issues) or VER
  * main agent and subagents, so they work without any particular squad.
  */
 export function builtInTemplates(): FlowTemplate[] {
-  const verify = (id = 'verify') => node({ id, title: 'Run the checks', kind: 'subagent', model: 'sonnet', task: 'Run the tests, linters and type-check and report pass or fail with the failing lines.', prompt: VERIFY_PROMPT })
-  const review = () => node({ id: 'review', title: 'Review the diff', kind: 'subagent', model: 'opus', effort: 'high', task: 'Review the diff for bugs, edge cases, security problems and missing tests.', prompt: REVIEW_PROMPT })
+  // No command yet: auto mode sets it, and otherwise the run finds the project's own (stepLines in prompts.ts).
+  const verify = () => node({ id: 'verify', title: 'Run the checks', kind: 'shell', task: "Run the project's tests, linters and type-check." })
+  const review = () => node({ id: 'review', title: 'Review the diff', kind: 'subagent', model: 'opus', effort: 'high', task: 'Given the task and its spec, review the diff for bugs, edge cases and security problems, and check that every requirement has a test.', prompt: REVIEW_PROMPT })
   const t = (id: string, title: string, use: string, nodes: FlowNode[], edges: FlowEdge[]): FlowTemplate => ({ id, title, use, nodes, edges, builtIn: true })
   return [
-    t('small-change', 'Small change', 'A one-file fix, rename, config or copy tweak that one agent can do and check alone.', [
-      node({ id: 'do', title: 'Make the change', kind: 'main', task: 'Make the change, run the tests or the closest check, and report what changed and how it was verified.' }),
+    t('small-change', 'One agent', 'The default: any fix, feature or small project one agent can finish in a session, even across several files or modules.', [
+      node({ id: 'do', title: 'Do it and check it', kind: 'main', task: 'Do the whole task, with a test for each requirement a test can check. Run the checks until they pass, then read the result once against the task and fix what is missing. Report what changed and how it was verified.' }),
     ], []),
-    t('bug-fix', 'Bug fix', 'A bug, crash, failing test or wrong behaviour to track down and fix.', [
+    t('bug-fix', 'Bug fix', 'A bug whose cause is unclear or that came back after a fix. A bug with a clear report needs only one agent.', [
       node({ id: 'reproduce', title: 'Reproduce & find the cause', kind: 'main', task: 'Reproduce the bug: find the failing case, add a test that fails because of it, and name the root cause with file:line.' }),
       node({ id: 'fix', title: 'Fix the root cause', kind: 'main', task: 'Fix the root cause, not the symptom. Keep the change small and make the new test pass.' }),
       verify(),
@@ -677,15 +680,32 @@ export function builtInTemplates(): FlowTemplate[] {
       edge('verify', 'fix', 'loop', { when: FAIL, max: 2, onLimit: 'ask', payload: 'failures' }),
       edge('review', 'fix', 'loop', { when: FAIL, max: 2, onLimit: 'ask', payload: 'failures' }),
     ]),
-    t('feature', 'Feature', 'A new feature or a change across several files that needs a plan, code, tests and review.', [
-      node({ id: 'plan', title: 'Plan', kind: 'main', task: 'Read the relevant code and write a short plan: files to change, the approach, acceptance criteria, and what is out of scope.' }),
-      node({ id: 'build', title: 'Build it', kind: 'main', task: 'Implement the plan with tests for the new behaviour. Keep to the files the plan names.' }),
+    t('feature', 'Build and review', 'Work where a mistake would be costly and hard to show with a test, such as concurrency, data loss, security or a migration: one agent builds, another reviews.', [
+      node({ id: 'build', title: 'Build it', kind: 'main', task: 'Read the relevant code and settle the approach and the acceptance criteria, then build it with a test for each criterion and each area the task names. List which test covers what.' }),
       verify(),
       review(),
       node({ id: 'fix', title: 'Fix what failed', kind: 'main', task: 'Fix every blocking issue the checks or the review found, then rerun the checks.' }),
     ], [
-      edge('plan', 'build', 'next'),
       edge('build', 'verify', 'next', { payload: 'diff' }),
+      edge('verify', 'review', 'next', { when: PASS, payload: 'diff' }),
+      edge('verify', 'fix', 'next', { when: FAIL, payload: 'failures' }),
+      edge('review', 'fix', 'next', { when: FAIL, payload: 'failures' }),
+      edge('fix', 'verify', 'loop', { max: 2, onLimit: 'ask', payload: 'diff' }),
+    ]),
+    t('parallel-feature', 'Feature in parallel parts', 'Work too big for one agent to hold: separate modules that would each fill a session of their own.', [
+      node({ id: 'plan', title: 'Plan the parts', kind: 'main', task: 'Split the work into 2–3 parts that can each be built and tested without the others, each with its own files, interface and requirements. When the spec already sets the modules and their interfaces, just assign them and start the builders: no written plan. Keep shared files and whatever joins the parts for yourself.' }),
+      node({ id: 'part-a', title: 'Build part A', kind: 'subagent', model: 'inherit', readOnly: false, task: 'Build the part you are given, in its own files only, with a test for each of its requirements. Report the interface and which test covers what.' }),
+      node({ id: 'part-b', title: 'Build part B', kind: 'subagent', model: 'inherit', readOnly: false, task: 'Build the part you are given, in its own files only, with a test for each of its requirements. Report the interface and which test covers what.' }),
+      node({ id: 'join', title: 'Join the parts', kind: 'main', task: 'Write the shared files that join the parts and tests for how they work together. Start on them while the parts are being built when their interfaces are set, then check each part against its requirements.' }),
+      verify(),
+      review(),
+      node({ id: 'fix', title: 'Fix what failed', kind: 'main', task: 'Fix every blocking issue the checks or the review found, then rerun the checks.' }),
+    ], [
+      edge('plan', 'part-a', 'next'),
+      edge('plan', 'part-b', 'next'),
+      edge('part-a', 'join', 'next', { payload: 'summary' }),
+      edge('part-b', 'join', 'next', { payload: 'summary' }),
+      edge('join', 'verify', 'next', { payload: 'diff' }),
       edge('verify', 'review', 'next', { when: PASS, payload: 'diff' }),
       edge('verify', 'fix', 'next', { when: FAIL, payload: 'failures' }),
       edge('review', 'fix', 'next', { when: FAIL, payload: 'failures' }),
@@ -1401,8 +1421,13 @@ export function modelPhrase(model: string): string {
   return model === 'inherit' ? 'same model as main' : modelLabel(model).toLowerCase()
 }
 
+/** A shell step's command, or what it will look for when only its job is set. */
+export function shellLabel(n: { command: string; task: string }): string {
+  return n.command.trim() || (n.task.trim() === '' ? 'no command yet' : `finds the command: ${n.task.trim()}`)
+}
+
 export function whoLabel(n: FlowNode, flow?: Flow): string {
-  if (n.kind === 'shell') return `Shell · ${n.command.trim() || 'no command yet'}`
+  if (n.kind === 'shell') return `Shell · ${shellLabel(n)}`
   if (n.kind === 'advisor') return `Advisor · ${n.participants.length} agent${n.participants.length === 1 ? '' : 's'}`
   if (n.kind === 'report') return `Report · ${n.participants.length} agent${n.participants.length === 1 ? '' : 's'}`
   if (n.kind === 'squad') {
@@ -1527,7 +1552,7 @@ export function rosterText(flow: Flow, self = ''): string {
     const head = `#${no ?? '?'} "${n.title}"`
     if (n.kind === 'subagent') steps.push(`- ${head}, a subagent${you(n.id)}: ${jobLine(n.task, n.prompt)}`)
     else if (n.kind === 'main') steps.push(`- ${head}, done by the main agent: ${jobLine(n.task)}`)
-    else if (n.kind === 'shell') steps.push(`- ${head}, a command: ${n.command.trim() || 'none set'}`)
+    else if (n.kind === 'shell') steps.push(`- ${head}, a command: ${shellLabel(n)}`)
     else if (n.kind === 'discussion') {
       steps.push(`- ${head}, a discussion: ${jobLine(n.task)}`)
       n.participants.forEach((p, i) => steps.push(`  - ${p.name}${you(`${n.id}-p${i + 1}`)}: ${jobLine(p.role)}`))

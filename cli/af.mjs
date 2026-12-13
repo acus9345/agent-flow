@@ -12,7 +12,7 @@ import { spawn, spawnSync } from 'node:child_process'
 // The mod's own workflow code, read as TypeScript (Node 22.6+ strips the types); its
 // note about the module type is noise for whoever runs this.
 process.removeAllListeners('warning')
-const { normalizeFlow, ordered, preloadSkillsOn, runnerOf, stepNumbers, teamOf, templateList } = await import('../hooks/flow.ts')
+const { FAIL, PASS, builtInTemplates, normalizeFlow, ordered, preloadSkillsOn, runnerOf, stepNumbers, teamOf, templateList, whenWords } = await import('../hooks/flow.ts')
 const { detectLocalAgents, discoverLocalModels, runLocalAgent } = await import('./run-local.mjs')
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -20,6 +20,8 @@ const ROOT = dirname(HERE)
 const KINDS = ['main', 'subagent', 'discussion', 'squad', 'shell', 'advisor', 'report']
 const STATUSES = ['running', 'done', 'failed', 'skipped']
 const WAIT_MS = 4000
+/** Options that never take the word after them as their value. */
+const FLAGS = new Set(['start', 'end'])
 
 // ------------------------------------------------------------------ arguments
 
@@ -32,7 +34,7 @@ function parseArgs(argv) {
       const [k, inline] = a.slice(2).split(/=(.*)/s)
       const next = argv[i + 1]
       if (inline !== undefined) opt[k] = inline
-      else if (next !== undefined && !next.startsWith('--')) { opt[k] = next; i += 1 }
+      else if (!FLAGS.has(k) && next !== undefined && !next.startsWith('--')) { opt[k] = next; i += 1 }
       else opt[k] = true
     } else pos.push(a)
   }
@@ -177,6 +179,55 @@ function stepOf(flow, ref) {
   return n
 }
 
+/** Removes steps and joins what ran before them to what ran after. A removed step counts as passed. */
+async function removeSteps(flow, ids) {
+  const gone = new Set(ids)
+  const bridges = []
+  const walk = (id, seen = new Set()) =>
+    flow.edges.filter(e => e.kind === 'next' && e.from === id && e.when !== FAIL).map(e => (e.when === PASS ? { ...e, when: '' } : e)).flatMap(e => {
+      if (!gone.has(e.to)) return [e]
+      if (seen.has(e.to)) return []
+      seen.add(e.to)
+      return walk(e.to, seen).map(x => ({ ...x, when: x.when || e.when }))
+    })
+  for (const e of flow.edges) {
+    if (e.kind !== 'next' || gone.has(e.from) || !gone.has(e.to)) continue
+    for (const out of walk(e.to)) {
+      if ([...flow.edges, ...bridges].some(x => x.from === e.from && x.to === out.to)) continue // keep the wire that is there
+      bridges.push({ from: e.from, to: out.to, when: e.when || out.when })
+    }
+  }
+  await sendOp(ids.length === 1 ? { op: 'remove', id: ids[0] } : { op: 'remove-many', ids })
+  for (const b of bridges) {
+    await sendOp({ op: 'link', from: b.from, to: b.to, kind: 'next' })
+    if (b.when) await sendOp({ op: 'edge', from: b.from, to: b.to, set: { when: b.when } })
+  }
+  return bridges
+}
+
+/** The step a new `part-c` copies: the first one named `part-<something>`. */
+function siblingOf(nodes, id) {
+  const stem = /^(.+)-[a-z0-9]+$/.exec(id)?.[1]
+  return stem ? nodes.find(n => n.id !== id && new RegExp(`^${stem.replace(/[^a-z0-9-]/g, '')}-[a-z0-9]$`).test(n.id)) : undefined
+}
+
+/** Adds a step like `like`, with the same wires, for another parallel part. */
+async function addSibling(flow, like, id, task) {
+  const letter = id.slice(id.lastIndexOf('-') + 1).toUpperCase()
+  const before = new Set(flow.nodes.map(n => n.id))
+  const at = placeFor(flow, like)
+  const made = (await sendOp({ op: 'add', kind: like.kind, x: at.x, y: at.y })).nodes.find(n => !before.has(n.id))
+  if (!made) fail(`could not add a step for "${id}"`)
+  await sendOp({ op: 'patch', id: made.id, set: { title: like.title.replace(/\b[A-Z0-9]$/, letter), task, prompt: like.prompt, model: like.model, effort: like.effort, readOnly: like.readOnly, ...(like.runner ? { runner: like.runner } : {}) } })
+  for (const e of flow.edges.filter(e => e.from === like.id || e.to === like.id)) {
+    const from = e.from === like.id ? made.id : e.from, to = e.to === like.id ? made.id : e.to
+    await sendOp({ op: 'link', from, to, kind: e.kind })
+    const set = Object.fromEntries(['when', 'payload', 'askBack', 'max', 'onLimit'].filter(k => e[k] !== undefined && e[k] !== '').map(k => [k, e[k]]))
+    if (Object.keys(set).length) await sendOp({ op: 'edge', from, to, set })
+  }
+  return made.id
+}
+
 function squadOf(flow, ref) {
   const q = flow.squads.find(x => x.id === ref) ?? flow.squads.find(x => x.name.toLowerCase() === String(ref).toLowerCase())
   if (!q) fail(`no squad "${ref}". Run "squad list".`)
@@ -213,6 +264,12 @@ function bool(v) {
 function parsePreloadSkills(v) {
   if (v === 'default' || v === 'reset' || v === '') return null
   return v === true ? true : bool(v)
+}
+
+/** What a --skills value means for preloading when --preload-skills isn't given. */
+function preloadForSkills(v) {
+  const raw = String(v).trim()
+  return raw === '' || raw === 'default' || raw === 'reset' ? 'default' : raw === 'none' ? 'off' : 'on'
 }
 
 function parseSkillsFlag(v) {
@@ -267,7 +324,10 @@ function fieldsFrom(flow, opt, pairs = []) {
       case 'enabled': case 'askFirst': case 'ask-first': set[k === 'ask-first' ? 'askFirst' : k] = v === true ? true : bool(v); break
       case 'share-memory': case 'shareMemory': set.shareMemory = v === true ? true : bool(v); break
       case 'preload-skills': case 'preloadSkills': set.preloadSkills = parsePreloadSkills(v); break
-      case 'skills': set.skills = parseSkillsFlag(v); break
+      case 'skills':
+        set.skills = parseSkillsFlag(v)
+        if (set.preloadSkills === undefined) set.preloadSkills = parsePreloadSkills(preloadForSkills(v))
+        break
       case 'runner': set.runner = parseRunnerFlag(v); break
       case 'rounds': set.rounds = Number(v); break
       case 'squad': set.squad = squadOf(flow, v).id; break
@@ -287,9 +347,8 @@ function fieldsFrom(flow, opt, pairs = []) {
 // --------------------------------------------------------------------- show
 
 function skillSummary(a) {
-  if (!preloadSkillsOn(a)) return 'skills: off'
-  if (Array.isArray(a.skills)) return `skills: ${a.skills.length ? a.skills.join(',') : 'none'}`
-  return ''
+  if (!preloadSkillsOn(a)) return ''
+  return `preloads: ${Array.isArray(a.skills) ? a.skills.join(', ') || 'none' : 'all skills'}`
 }
 
 function sessionHost(state) {
@@ -338,7 +397,7 @@ function showText(flow, state) {
       bits.push(q ? `squad ${q.id}: ${teamOf(q, n).map(i => q.agents[i]?.name).join(', ')}` : 'no squad')
     }
     if (n.kind === 'discussion') bits.push(`${n.rounds} rounds: ${n.participants.map(p => `${p.name}${p.runner && p.runner !== 'claude' ? ` [${p.runner}]` : ''}`).join(', ') || 'no agents'}`)
-    if (n.kind === 'shell') bits.push(`runs: ${n.command || 'nothing yet'}`)
+    if (n.kind === 'shell') bits.push(`runs: ${n.command || (n.task ? 'the command it finds for its task' : 'nothing yet')}`)
     lines.push(`  ${head}${bits.length ? ` (${bits.join('; ')})` : ''}`)
     if (n.task.trim()) lines.push(`      task: ${n.task.trim().split('\n')[0].slice(0, 160)}`)
     if (n.prompt.trim()) lines.push(`      prompt: ${n.prompt.trim().split('\n')[0].slice(0, 120)} (${n.prompt.trim().length} chars)`)
@@ -346,7 +405,7 @@ function showText(flow, state) {
   const wires = flow.edges.filter(e => e.kind !== 'advise' && e.kind !== 'report')
   if (wires.length) {
     lines.push('Wires:')
-    for (const e of wires) lines.push(`  ${e.from} -> ${e.to}${e.kind === 'loop' ? ` (loop, max ${e.max}, at the limit: ${e.onLimit})` : ''}${e.when ? ` when "${e.when}"` : ''}`)
+    for (const e of wires) lines.push(`  ${e.from} -> ${e.to}${e.kind === 'loop' ? ` (loop, max ${e.max}, at the limit: ${e.onLimit})` : ''}${e.when ? ` when "${whenWords(e.when, flow.nodes.find(n => n.id === e.from))}"` : ''}`)
   }
   const advisors = flow.nodes.filter(n => n.kind === 'advisor')
   if (advisors.length) {
@@ -416,15 +475,19 @@ const HELP = `agent-flow CLI. Usage: node af.mjs [--chat <chat id>] <command>
   block join <block> <step1> [...] | block leave <block> <step1> [...] | block save <block>
   library list | library insert <saved-block> | library rename <saved-block> <name> | library rm <saved-block>
   templates                           list whole-workflow templates and the tasks each fits
-  template use <template>             replace the chart's steps and wires with a template (squads and settings stay)
+  template use <template> [--task <text>] [<step>=<its task> ...] [--without <step>,<step>] [--start]
+                                      replace the chart's steps and wires with a template (squads and settings stay)
+                                      --task fills the first step; a new <name>-<x>= adds a step wired like <name>-a
+                                      --without drops steps, --start reports the first steps as running
   template save <name> [--use <the tasks it fits>]
                                       save the current chart as a template (same name replaces it)
   template set <template> [--title <name>] [--use <text>] | template rm <template>
                                       edit or delete a saved template (built-in ones can't change)
   settings [--memory-team on|off] [--memory-subagents on|off] [--tailor-handoff on|off] [--checkpoint on|off] [--every-prompt on|off] [--extra-models r:m,...|none] [--disabled-models r:m,...|none]
                                       update workflow & global Agent Flow settings
-  step [<step>] <running|done|failed|skipped> [--note <text>]
+  step [<step>] <running|done|failed|skipped> [<step> <status> ...] [--note <text>] [--end]
                                       report live step (or whole-run) progress to the Agent Flow canvas
+                                      --end also reports the whole run as done
   run-agent <runner> --prompt <text> [--system <text>] [--model m] [--read-only]
                                       execute a prompt on a local agent (claude, antigravity, codex, opencode, dsh, cursor, zcode)
   arrange                             lay the steps out neatly
@@ -436,6 +499,7 @@ const HELP = `agent-flow CLI. Usage: node af.mjs [--chat <chat id>] <command>
 
 async function main() {
   const { pos, opt } = parseArgs(process.argv.slice(2))
+  if (opt.skills !== undefined && opt['preload-skills'] === undefined) opt['preload-skills'] = preloadForSkills(opt.skills)
   const [cmd, ...rest] = pos
   if (!cmd || cmd === 'help' || opt.help) return console.log(HELP)
 
@@ -516,17 +580,17 @@ async function main() {
       return console.log(opt.json ? JSON.stringify(flow, null, 2) : showText(flow, initialStore))
 
     case 'step': {
-      let stepId = ''
-      let status = ''
-      if (STATUSES.includes(rest[0])) {
-        status = rest[0]
-      } else {
-        stepId = rest[0] ? stepOf(flow, rest[0]).id : ''
-        status = rest[1] || ''
+      const reports = []
+      if (rest.length === 1 && STATUSES.includes(rest[0])) reports.push({ step: '', status: rest[0] })
+      else for (let i = 0; i < rest.length; i += 2) {
+        if (!STATUSES.includes(rest[i + 1])) fail(`step [<step>] ${STATUSES.join('|')} [<step> <status> ...] [--note "..."] [--end]`)
+        reports.push({ step: stepOf(flow, rest[i]).id, status: rest[i + 1] })
       }
-      if (!STATUSES.includes(status)) fail(`step [<step>] ${STATUSES.join('|')} [--note "..."]`)
-      await sendOp({ op: 'progress', from: chat, step: stepId, status, note: typeof opt.note === 'string' ? opt.note : '', external: true })
-      return console.log(stepId ? `Reported [${stepId}] ${status}.` : `Reported workflow ${status}.`)
+      if (opt.end !== undefined) reports.push({ step: '', status: 'done' })
+      if (!reports.length) fail(`step [<step>] ${STATUSES.join('|')} [<step> <status> ...] [--note "..."] [--end]`)
+      const note = typeof opt.note === 'string' ? opt.note : ''
+      for (const [i, r] of reports.entries()) await sendOp({ op: 'progress', from: chat, ...r, note: i === 0 ? note : '', external: true })
+      return console.log(`Reported ${reports.map(r => (r.step ? `[${r.step}] ${r.status}` : `workflow ${r.status}`)).join(', ')}.`)
     }
 
     case 'add': {
@@ -577,24 +641,7 @@ async function main() {
     case 'rm': {
       if (!rest.length) fail('rm which step?')
       const ids = rest.map(r => stepOf(flow, r).id)
-      const gone = new Set(ids)
-      const bridges = []
-      const walk = (id, seen = new Set()) =>
-        flow.edges.filter(e => e.kind === 'next' && e.from === id).flatMap(e => {
-          if (!gone.has(e.to)) return [e]
-          if (seen.has(e.to)) return []
-          seen.add(e.to)
-          return walk(e.to, seen).map(x => ({ ...x, when: x.when || e.when }))
-        })
-      for (const e of flow.edges) {
-        if (e.kind !== 'next' || gone.has(e.from) || !gone.has(e.to)) continue
-        for (const out of walk(e.to)) bridges.push({ from: e.from, to: out.to, when: e.when || out.when })
-      }
-      await sendOp(ids.length === 1 ? { op: 'remove', id: ids[0] } : { op: 'remove-many', ids })
-      for (const b of bridges) {
-        await sendOp({ op: 'link', from: b.from, to: b.to, kind: 'next' })
-        if (b.when) await sendOp({ op: 'edge', from: b.from, to: b.to, set: { when: b.when } })
-      }
+      const bridges = await removeSteps(flow, ids)
       return console.log(`Removed ${ids.map(i => `[${i}]`).join(', ')}.${bridges.length ? ` Rewired ${bridges.map(b => `[${b.from}] -> [${b.to}]`).join(', ')}.` : ''}`)
     }
 
@@ -918,8 +965,45 @@ async function main() {
       }
       if (sub === 'use' || sub === 'apply' || sub === 'load') {
         const t = findT(args[0])
-        await sendOp({ op: 'template', action: 'apply', id: t.id })
-        return console.log(`Loaded template "${t.title}" (${t.steps} steps). Run show, then adapt each step's task to this task.`)
+        const nodes = [...(flow.templates ?? []), ...builtInTemplates()].find(x => x.id === t.id)?.nodes ?? []
+        const known = ref => nodes.some(n => n.id === ref)
+        const names = nodes.map(n => n.id).join(', ')
+        const drop = typeof opt.without === 'string' ? opt.without.split(',').map(s => s.trim()).filter(Boolean) : []
+        const tasks = args.slice(1).map(p => {
+          const [id, text] = p.split(/=(.*)/s)
+          if (!text?.trim()) fail(`"${p}" is not <step>="<its task>". Steps: ${names}`)
+          return { id: id.trim(), text: text.trim() }
+        })
+        // Check everything first, so a typo doesn't leave a half-made chart.
+        for (const ref of drop) if (!known(ref)) fail(`${t.id} has no step "${ref}" to leave out. Steps: ${names}`)
+        for (const { id } of tasks) if (drop.includes(id) || (!known(id) && !siblingOf(nodes, id))) fail(`${t.id} has no step "${id}". Steps: ${names}`)
+        if (drop.length && drop.length >= nodes.length) fail('that would leave no steps')
+
+        let now = await sendOp({ op: 'template', action: 'apply', id: t.id })
+        const added = []
+        for (const { id, text } of tasks) {
+          if (now.nodes.some(n => n.id === id)) now = await sendOp({ op: 'patch', id, set: { task: text } })
+          else {
+            const like = siblingOf(now.nodes, id)
+            if (!like) fail(`no step "${id}" on the chart`)
+            added.push(await addSibling(now, like, id, text))
+            now = current()
+          }
+        }
+        if (drop.length) {
+          const ids = drop.filter(id => now.nodes.some(n => n.id === id))
+          if (ids.length) await removeSteps(now, ids)
+          now = current()
+        }
+        if (drop.length || added.length) { await sendOp({ op: 'arrange' }); now = current() }
+        const roots = ordered(now).filter(n => !now.edges.some(e => e.kind === 'next' && e.to === n.id))
+        if (typeof opt.task === 'string' && roots[0]) now = await sendOp({ op: 'patch', id: roots[0].id, set: { task: opt.task } })
+        if (opt.start !== undefined) for (const n of roots) await sendOp({ op: 'progress', from: chat, step: n.id, status: 'running', note: '', external: true })
+        const lines = ordered(now).map((n, i) => {
+          const out = now.edges.filter(e => e.from === n.id && (e.kind === 'next' || e.kind === 'loop')).map(e => `${e.kind === 'loop' ? 'loop to ' : ''}${e.to}${e.when ? ` if ${whenWords(e.when, n).replace(/ \(.*\)$/, '')}` : ''}`)
+          return `  #${i + 1} [${n.id}] ${n.kind} "${n.title}"${out.length ? ` -> ${out.join('; ')}` : ''}`
+        })
+        return console.log(`Loaded template "${t.title}"${opt.start !== undefined && roots.length ? `, ${roots.map(n => `[${n.id}]`).join(' and ')} running` : ''}:\n${lines.join('\n')}`)
       }
       if (sub === 'save') {
         const title = (typeof opt.title === 'string' ? opt.title : args.join(' ')).trim()

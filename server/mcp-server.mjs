@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { spawn, spawnSync } from 'node:child_process'
 
 process.removeAllListeners('warning')
-const { normalizeFlow, ordered, preloadSkillsOn, runnerOf, stepNumbers, teamOf, templateList } = await import('../hooks/flow.ts')
+const { normalizeFlow, ordered, preloadSkillsOn, whenWords, runnerOf, stepNumbers, teamOf, templateList } = await import('../hooks/flow.ts')
 const { detectLocalAgents, discoverLocalModels, runLocalAgent } = await import('../cli/run-local.mjs')
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -380,14 +380,14 @@ function summarizeFlow(flow, chat) {
     const num = no.has(n.id) ? `#${no.get(n.id)}` : 'off'
     const bits = []
     if (n.kind === 'subagent') {
-      bits.push(`${n.runner && n.runner !== 'claude' ? `${n.runner}:` : ''}${n.model}${n.effort ? ` ${n.effort}` : ''}${n.readOnly ? ', read-only' : ', can edit'}${preloadSkillsOn(n) ? '' : ', skills: off'}`)
+      bits.push(`${n.runner && n.runner !== 'claude' ? `${n.runner}:` : ''}${n.model}${n.effort ? ` ${n.effort}` : ''}${n.readOnly ? ', read-only' : ', can edit'}${preloadSkillsOn(n) ? `, preloads: ${Array.isArray(n.skills) ? n.skills.join(', ') || 'none' : 'all skills'}` : ''}`)
     }
     if (n.kind === 'squad') {
       const q = flow.squads.find(x => x.id === n.squad)
       bits.push(q ? `squad ${q.id}: ${teamOf(q, n).map(i => q.agents[i]?.name).join(', ')}` : 'no squad')
     }
     if (n.kind === 'discussion') bits.push(`${n.rounds} rounds: ${n.participants.map(p => p.name).join(', ')}`)
-    if (n.kind === 'shell') bits.push(`command: ${n.command || '(none)'}`)
+    if (n.kind === 'shell') bits.push(`command: ${n.command || (n.task ? `(not set; finds it: ${n.task})` : '(none)')}`)
     lines.push(`  ${num} [${n.id}] ${n.kind} "${n.title}"${bits.length ? ` (${bits.join('; ')})` : ''}`)
     if (n.task.trim()) lines.push(`    task: ${n.task.trim().slice(0, 200)}`)
     if (n.prompt.trim()) lines.push(`    prompt: ${n.prompt.trim().slice(0, 160)} (${n.prompt.trim().length} chars)`)
@@ -395,7 +395,7 @@ function summarizeFlow(flow, chat) {
   const wires = flow.edges.filter(e => e.kind !== 'advise' && e.kind !== 'report')
   if (wires.length) {
     lines.push('Wires:')
-    for (const e of wires) lines.push(`  ${e.from} -> ${e.to}${e.kind === 'loop' ? ` (loop max ${e.max}, onLimit=${e.onLimit})` : ''}${e.when ? ` when "${e.when}"` : ''}`)
+    for (const e of wires) lines.push(`  ${e.from} -> ${e.to}${e.kind === 'loop' ? ` (loop max ${e.max}, onLimit=${e.onLimit})` : ''}${e.when ? ` when "${whenWords(e.when, flow.nodes.find(n => n.id === e.from))}"` : ''}`)
   }
   for (const kind of ['advisor', 'report']) {
     const cards = flow.nodes.filter(n => n.kind === kind)
@@ -424,7 +424,7 @@ function summarizeFlow(flow, chat) {
   if (flow.auto) {
     lines.push('')
     lines.push('AUTO MODE IS ON — REQUIRED:')
-    lines.push('- Actively reshape the workflow on the canvas BEFORE executing and whenever the plan shifts (via flow_edit or cli/af.mjs). Start from the template that fits the task (template use <id>), then adapt it. Do not leave mismatched default steps or generic prompts.')
+    lines.push('- Actively reshape the workflow on the canvas BEFORE executing and whenever the plan shifts (via flow_edit or cli/af.mjs). One agent is the default (template use small-change); use a bigger template only when you can name the reason, then adapt it. Do not leave mismatched default steps or generic prompts.')
     lines.push('- Create/update squads and tailor every member/subagent prompt, model (any model listed in Models above), effort, runner, tools, and skills to this task.')
     lines.push('- Use conditional ("if") next wires, bounded retry loop wires, ask (advisor) wires, report wires, and block merge/ungroup/join/leave/save to organize phases; run arrange after reshaping.')
     lines.push('- Report live step progress with flow_step. Full playbook & ToS rules: cli/GUIDE.md.')
