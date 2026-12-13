@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.1.26] - 2026-12-13
+
+- Fixed: the Patch Antigravity switch slid to on by itself each time Settings opened. It now shows its real state without animating.
+
 ## [0.1.25] - 2026-12-13
 
 - The Antigravity patch is now a setting, off by default: Settings → General → Antigravity → Patch Antigravity (or `af guard on|off`). While it is off, opening Agent Flow changes nothing in Antigravity and adds no scheduled task. Turning it off restores Antigravity's original files and removes the task. If Antigravity is open, the change waits until you quit it.

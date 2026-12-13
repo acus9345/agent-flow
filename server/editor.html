@@ -152,6 +152,7 @@
     transition: transform 200ms var(--ease-spring), width 150ms var(--ease-out), background-color var(--dur-fast) ease;
   }
   .switch:active::after { width: 14px; }
+  .switch.still, .switch.still::after { transition: none; }
   .switch:checked { background: var(--claude); border-color: var(--claude); }
   .switch:checked::after { transform: translateX(13px); background: #fff; }
   .switch:checked:active::after { transform: translateX(10px); }
@@ -4770,7 +4771,15 @@ function renderSettingsBody(keepScroll) {
       apDesc.textContent = j.supported === false ? 'Windows only.' : apText + (j.pending ? ` Quit Antigravity to finish turning this ${j.on ? 'on' : 'off'}.` : '')
     }
     apDesc.textContent = apText
-    agyPatch().then(apShow)
+    // Its state comes from the server: show the last known one at once, and never animate
+    // the answer, so the switch only moves when the person moves it.
+    ap.classList.add('still')
+    if (agyPatchLast) apShow(agyPatchLast)
+    agyPatch().then(j => {
+      apShow(j)
+      ap.getBoundingClientRect()
+      ap.classList.remove('still')
+    })
     ap.addEventListener('change', async () => {
       const on = ap.checked
       ap.disabled = true
@@ -5814,12 +5823,16 @@ if (window.__agentFlowApp && window.ipc) {
 
 // ------------------------------------------------- the Antigravity patch setting
 const AGY_PATCH_CHANGES = 'It changes Antigravity\'s app files, opens a debugging port that programs on this PC can use to control Antigravity, and adds a scheduled task that repairs the patch after updates.'
+let agyPatchLast = null
 function agyPatch(on) {
   const headers = { 'content-type': 'application/json', 'x-flow-token': token }
   return fetch('/api/agy-patch', on === undefined ? { headers } : { method: 'POST', headers, body: JSON.stringify({ on }) })
     .then(r => r.json())
+    .then(j => { if ('supported' in j) agyPatchLast = j; return j })
     .catch(() => ({ ok: false, error: 'No answer from the editor\'s server.' }))
 }
+// Read once with the page, so Settings opens with the switch already right.
+setTimeout(() => agyPatch(), 800)
 function agyPatchDone(j, on) {
   if (!j.ok) toast(`Couldn't turn the Antigravity patch ${on ? 'on' : 'off'}: ${j.error || 'unknown error'}`)
   else if (j.pending) toast(`Antigravity patch is ${on ? 'on' : 'off'}. Quit Antigravity to finish${on ? '; it reopens patched' : ''}.`)
