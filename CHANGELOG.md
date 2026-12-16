@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased]
+
+## [0.1.28] - 2026-12-16
+
+- New skill `hard-tests`, for code whose bugs hide from example tests: concurrency, recovery, parsers, query engines and anything that must match an existing program. It has agents compare against a reference or a simple model, run hundreds of seeds, and check that the system recovers by itself after a fault. Auto mode loads it only for that kind of work.
+- For that kind of work, every area the spec names now gets generated cases before the first review, including input that must be refused, commands in any order and full-size data. Reviewers check those areas first.
+- Fix loops stop once a re-review finds only rare corners of the last fix. Before, a run could spend three reviews on one small feature.
+- Build and review: the builder runs timing and fault tests over many seeds, and the reviewer also looks for work that gets stuck, not only wrong results.
+- `hard-tests` also says to give each kind of state change (a takeover, a restart, a handover) its own seeded test: accept one last request, force the change straight after it, stop the faults and send nothing more. A random run that goes quiet once at the end rarely lands on that moment.
+- `hard-tests` also says to generate recursive input (expressions, patterns, queries, nested formats) as trees two to four levels deep, and, with a reference, to count the inputs it accepts and yours refuses and get that to zero first. One wrong refusal loses the whole input.
+- Fixed: a chat continued under a new id (after compacting, forking or resuming) lost its workflow, and "Every prompt" stopped working in it. It now keeps the workflow and settings of the chat it came from, and the editor follows it.
+- Fixed: "Every prompt" turned on for a chat in the editor did nothing until `/agent-flow` was typed in that chat.
+
 ## [0.1.27] - 2026-12-14
 
 - Agents no longer preload every installed skill. Before, each step and squad agent (except Haiku) started with all of them in full, about 145k extra tokens per agent on a PC with many skills. Now none are preloaded, the run rules tell the main agent to pick the few a job needs (`--skills a,b`), and an agent can still open any skill itself. Skills or a preload switch you set yourself on an agent are kept.

@@ -648,7 +648,11 @@ const REVIEW_PROMPT = `Review the changed code (git diff) for bugs, edge cases, 
 
 Then check test coverage: list every requirement and test area the task or its spec names, with the test that covers each. One with no test that would fail if it broke is a blocking issue; passing tests alone do not show this. Only note it as minor when the project has no tests or the change is not something a test can check, such as wording or styling.
 
+Where timing, faults or recovery matter, look for work that gets stuck as well as wrong results: for each takeover, retry, timeout and restart, ask what was half done and who finishes it if no new request arrives. Run the tests' own scenarios over many seeds when you can; one passing seed is not evidence.
+
 List blocking issues first, each with file:line and a fix; then minor ones.
+
+When the code can be compared with a reference program or a simple model, do that before reading it line by line: run generated cases for every area the spec names, with input that must be refused, commands in unusual order and the largest sizes, and list the areas that fail or have no such cases first.
 
 When you are asked to review a fix, check only the fix, the issues it answers and the code that calls what it changed. Say if it needs a full review again.
 
@@ -681,7 +685,7 @@ export function builtInTemplates(): FlowTemplate[] {
       edge('review', 'fix', 'loop', { when: FAIL, max: 2, onLimit: 'ask', payload: 'failures' }),
     ]),
     t('feature', 'Build and review', 'Work where a mistake would be costly and hard to show with a test, such as concurrency, data loss, security or a migration: one agent builds, another reviews.', [
-      node({ id: 'build', title: 'Build it', kind: 'main', task: 'Read the relevant code and settle the approach and the acceptance criteria, then build it with a test for each criterion and each area the task names. List which test covers what.' }),
+      node({ id: 'build', title: 'Build it', kind: 'main', task: 'Read the relevant code and settle the approach and the acceptance criteria, then build it with a test for each criterion and each area the task names. Run anything with timing, faults or generated input over hundreds of seeds, and check that it recovers by itself once the faults stop, with no new request. List which test covers what.' }),
       verify(),
       review(),
       node({ id: 'fix', title: 'Fix what failed', kind: 'main', task: 'Fix every blocking issue the checks or the review found, then rerun the checks.' }),
@@ -696,7 +700,7 @@ export function builtInTemplates(): FlowTemplate[] {
       node({ id: 'plan', title: 'Plan the parts', kind: 'main', task: 'Split the work into 2–3 parts that can each be built and tested without the others, each with its own files, interface and requirements. When the spec already sets the modules and their interfaces, just assign them and start the builders: no written plan. Keep shared files and whatever joins the parts for yourself.' }),
       node({ id: 'part-a', title: 'Build part A', kind: 'subagent', model: 'inherit', readOnly: false, task: 'Build the part you are given, in its own files only, with a test for each of its requirements. Report the interface and which test covers what.' }),
       node({ id: 'part-b', title: 'Build part B', kind: 'subagent', model: 'inherit', readOnly: false, task: 'Build the part you are given, in its own files only, with a test for each of its requirements. Report the interface and which test covers what.' }),
-      node({ id: 'join', title: 'Join the parts', kind: 'main', task: 'Write the shared files that join the parts and tests for how they work together. Start on them while the parts are being built when their interfaces are set, then check each part against its requirements.' }),
+      node({ id: 'join', title: 'Join the parts', kind: 'main', task: 'Write the shared files that join the parts and tests for how they work together. Start on them while the parts are being built when their interfaces are set, then check each part against its requirements. When a reference program or a simple model can give the right answers, compare every area the spec names against it on generated cases, and fix what differs, before the review.' }),
       verify(),
       review(),
       node({ id: 'fix', title: 'Fix what failed', kind: 'main', task: 'Fix every blocking issue the checks or the review found, then rerun the checks.' }),

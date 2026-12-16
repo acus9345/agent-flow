@@ -296,6 +296,44 @@ function ownPart(f: Flow) {
   return own
 }
 
+/**
+ * A chat continued under a new id (compacted, forked or resumed) keeps the workflow, the claim
+ * and the editor's view of the chat it came from. The transcript's `derived-from` record names it.
+ */
+async function inheritFromAncestor($: $, id: string): Promise<void> {
+  if (id === '' || isRecord(await $.store.get(`flow:${id}`).catch(() => undefined))) return
+  const path = (await within($, () => $.session.info(), undefined))?.transcriptPath ?? ''
+  if (path === '') return
+  const head: unknown = await $.fs.read(path, { offset: 0, length: 262_144 }).catch(() => '')
+  if (typeof head !== 'string') return
+  const ancestors: string[] = []
+  for (const line of head.split('\n')) {
+    if (!line.includes('"derived-from"')) continue
+    try {
+      const rec: unknown = JSON.parse(line)
+      if (!isRecord(rec) || rec.type !== 'derived-from' || !Array.isArray(rec.sessions)) continue
+      for (const s of rec.sessions) {
+        // `launch` and `subprocess` name the chat that started this one, not an earlier copy of it.
+        if (isRecord(s) && typeof s.id === 'string' && s.id !== id && (s.via === 'compact' || s.via === 'fork' || s.via === 'resume')) ancestors.push(s.id)
+      }
+    } catch {
+      // The read can cut the last line.
+    }
+  }
+  // The nearest copy first.
+  for (const from of ancestors.reverse()) {
+    const flow = await $.store.get(`flow:${from}`).catch(() => undefined)
+    if (!isRecord(flow)) continue
+    const [chats, shown] = await Promise.all([$.store.get(STORE_CHATS), $.store.get(STORE_VIEWING)].map(p => p.catch(() => undefined)))
+    await Promise.all([
+      $.store.set(`flow:${id}`, flow),
+      isRecord(chats) && typeof chats[from] === 'number' ? $.store.set(STORE_CHATS, { ...chats, [id]: chats[from] }) : undefined,
+      shown === from ? $.store.set(STORE_VIEWING, id) : undefined,
+    ]).catch(() => undefined)
+    return
+  }
+}
+
 /** A chat's workflow: its own steps with the shared squads; a chat that has none starts on an empty canvas. */
 async function loadFlowOf($: $, id: string): Promise<Flow> {
   const [own, shared, split, autoDefault] = await Promise.all(
@@ -1806,6 +1844,7 @@ export const register: Register = on => {
     const entrypoint = ((await $.env.get('CLAUDE_CODE_ENTRYPOINT').catch(() => undefined)) || '').trim().toLowerCase()
     sessionIsCli = entrypoint === 'cli'
     sessionClient = entrypoint || 'claude-desktop'
+    await inheritFromAncestor($, sessionId)
     const flow = sessionId === '' ? normalizeFlow(await $.store.get(STORE_FLOW)) : await loadFlowOf($, sessionId)
     await update($, flowAtom, () => flow)
     const [chats, shown] = await Promise.all([$.store.get(STORE_CHATS), $.store.get(STORE_VIEWING)].map(p => p.catch(() => undefined)))
@@ -2131,8 +2170,11 @@ export const register: Register = on => {
     // Tagged text (reminders, commands) is not what the person typed: it keeps the last name.
     lastTyped = { text: e.text.trim().startsWith('<') ? lastTyped.text : oneLine(e.text), at: Date.now() }
     void ensureStarted($).then(() => checkIn($))
-    const flow = await read($, flowAtom)
-    if (claimedAt === 0 || flow.everyPrompt !== true || (!flow.auto && !flow.nodes.some(n => n.enabled))) return next(e)
+    // A chat whose workflow was set in the editor is in use without /agent-flow typed in it,
+    // and the editor may run in another session: the store has its latest settings.
+    const own = await $.store.get(`flow:${sessionId}`).catch(() => undefined)
+    const flow = isRecord(own) ? await loadFlowOf($, sessionId) : await read($, flowAtom)
+    if ((claimedAt === 0 && !isRecord(own)) || flow.everyPrompt !== true || (!flow.auto && !flow.nodes.some(n => n.enabled))) return next(e)
     const curRun = await read($, runAtom)
     if (!curRun.isActive && Object.keys(curRun.statuses).length > 0) {
       await setRun($, () => emptyRun())
