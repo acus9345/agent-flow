@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Fixed: when the shared editor server went away, each open session could start its own, so the editor showed one chat and the others sat on servers nobody looked at. Sessions now agree on which one starts it, and a session whose server is not the one in use shuts it and joins the other. A session with this fix also takes the editor over from one without it.
+- New check `tests/verify-hosts.mjs` (run with Bun): several sessions at once against real servers, through a lost server, a taken port, an older server and a store that will not lock.
+
 ## [0.1.28] - 2026-12-16
 
 - New skill `hard-tests`, for code whose bugs hide from example tests: concurrency, recovery, parsers, query engines and anything that must match an existing program. It has agents compare against a reference or a simple model, run hundreds of seeds, and check that the system recovers by itself after a fault. Auto mode loads it only for that kind of work.

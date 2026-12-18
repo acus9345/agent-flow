@@ -69,6 +69,8 @@ const STORE_SPLIT = 'flow-split'
 const STORE_AUTO = 'auto-default'
 const TITLE_EVERY_MS = 20_000
 const STORE_PORT = 'editor-port'
+// The session that is starting the editor's server, and when it said so.
+const STORE_HOST = 'editor-host'
 
 /** How a chat's main agent reaches the agent-flow CLI in auto mode, and the CLI's guide. */
 function autoTools($: $, chat: string): AutoTools {
@@ -100,7 +102,7 @@ const showPromptAtom = atom({ plugin: 'agent-flow', key: 'showPrompt' } as const
 const confirmAtom = atom({ plugin: 'agent-flow', key: 'confirm' } as const, '')
 
 // The editor's server while it runs, and what the editor last heard.
-let editor: { port: number; token: string } | undefined
+let editor: { port: number; token: string; pid?: number } | undefined
 let isEditorRunning = false
 let appliedRev = 0
 let focus = { id: '', seq: 0 }
@@ -112,14 +114,22 @@ const CHECK_IN_MS = 1_500
 // Raise it whenever the server or the ops change: a session running newer code
 // takes the editor over from one that runs older code (only the session that
 // edits the mod reloads it; the others keep the code they started with).
-const HOST_VERSION = 27
+const HOST_VERSION = 28
 let isTakingOver = false
+// A claim to start the server holds this long: a server waits 3 s for the port
+// before it takes the next one, and the other sessions must find it after that.
+const HOST_CLAIM_MS = 10_000
+let isClaiming = false
+let isSettling = false
+let isSteppingDown = false
 let link: { port: number; token: string } | undefined
 let sessionId = ''
 let sessionClient = 'claude-desktop'
 let sessionIsCli = false
 let lastSavedChatKey = ''
 let isCheckingIn = false
+// What this session last told the server about itself.
+let lastHello: Record<string, unknown> = {}
 // What the person last typed here, and when: names the session in the editor,
 // and the latest one is the session in use.
 let lastTyped = { text: '', at: 0 }
@@ -1098,7 +1108,11 @@ async function post(
 
 /** The server this session talks to: its own, else the one another session runs. */
 async function serverLink($: $): Promise<{ port: number; token: string; pid?: number } | undefined> {
-  if (editor !== undefined) return editor
+  return editor ?? liveLink($)
+}
+
+/** The server live.json names: the one sessions without their own, the app window and the CLI go to. */
+async function liveLink($: $): Promise<{ port: number; token: string; pid?: number } | undefined> {
   try {
     const live: unknown = JSON.parse(String(await $.fs.read(`${$.plugin.root}/server/live.json`)))
     if (isRecord(live) && typeof live.port === 'number' && typeof live.token === 'string' && live.token.length >= 16) {
@@ -1162,16 +1176,8 @@ async function checkIn($: $): Promise<boolean> {
         await $.store.set(STORE_SAVED_CHATS, nextSaved).catch(() => undefined)
       }
     }
-    const answer = await post($, to, '/api/hello', {
-      id: sessionId,
-      label,
-      model,
-      cwd,
-      active: lastTyped.at,
-      claimed: claimedAt,
-      client: sessionClient,
-      isCli: sessionIsCli,
-    })
+    lastHello = { id: sessionId, label, model, cwd, active: lastTyped.at, claimed: claimedAt, client: sessionClient, isCli: sessionIsCli }
+    const answer = await post($, to, '/api/hello', lastHello)
     // Another session hosts the editor with older code: take it over, so the editor
     // understands what this code adds (it reads the same flow from the store).
     const host = isRecord(answer?.host) ? answer.host : undefined
@@ -1205,22 +1211,105 @@ let missedCheckIns = 0
 /**
  * Checks in, and hosts the editor here when no server answers twice running: its
  * host session ended, or reloaded agent-flow and took its server down with the old
- * code after this copy had already checked in with it. A pause that differs per
- * session keeps two sessions from starting servers at once.
+ * code after this copy had already checked in with it.
  */
 async function keepHost($: $): Promise<void> {
   await reloadOwnFlow($).catch(() => undefined)
+  await settleHost($).catch(() => undefined)
   if (await checkIn($)) {
     missedCheckIns = 0
     return
   }
   if (isEditorRunning || isTakingOver || ++missedCheckIns < 2) return
-  await $.clock.sleep(Math.floor(Math.random() * 1500))
-  if (!isEditorRunning && !(await checkIn($))) void runEditor($)
+  await hostHere($)
+}
+
+/**
+ * Whether this session is the one to start the server. Every session misses the
+ * server at the same moment, and each would start its own: the store's
+ * compare-and-set lets one of them through, and the rest keep checking in until
+ * its server answers. The claim runs out, so a session that ended with it, or
+ * whose server never came up, does not keep the others from trying.
+ */
+async function claimHost($: $): Promise<boolean> {
+  const me = sessionId === '' ? INSTANCE : sessionId
+  try {
+    const held = await $.store.get(STORE_HOST, { isVersioned: true })
+    const claim = isRecord(held.value) ? held.value : {}
+    const now = Date.now()
+    if (claim.by !== me && Math.abs(now - (Number(claim.at) || 0)) < HOST_CLAIM_MS) return false
+    return (await $.store.set(STORE_HOST, { by: me, at: now }, { ifVersion: held.version })).isSet
+  } catch {
+    // The store would not lock. The editor matters more than one server too many,
+    // and a second server steps down again (settleHost).
+    return true
+  }
+}
+
+/** Starts the editor's server here, unless one answers after all or another session is starting it. */
+async function hostHere($: $): Promise<void> {
+  if (isEditorRunning || isTakingOver || isClaiming) return
+  isClaiming = true
+  try {
+    if (!(await claimHost($))) return
+    // The claim before this one may have brought a server up since the last check-in.
+    if (!isEditorRunning && !(await checkIn($))) void runEditor($)
+  } finally {
+    isClaiming = false
+  }
+}
+
+/**
+ * With a server of its own, sees that it is the one server. Two can still start (a
+ * session with older code, a claim that ran out, a store that would not lock), and a
+ * session that has its own never looked for another, so they stayed apart for good.
+ * The host reads live.json as the other sessions do. A server named there that is as
+ * new and on a lower port stays: this one stops and its session joins that one. One
+ * with older code is asked to quit, as a check-in would ask it. And when the file is
+ * gone, or names a server that no longer answers or is the one to give way, it is
+ * written again to name this server, which that server's host then reads.
+ */
+async function settleHost($: $): Promise<void> {
+  const own = editor
+  if (own === undefined || isSettling || isSteppingDown || sessionId === '') return
+  isSettling = true
+  try {
+    const named = await liveLink($)
+    if (named?.port === own.port) return
+    if (named !== undefined) {
+      const answer = await post($, named, '/api/hello', { ...lastHello, id: sessionId, peek: true })
+      if (editor !== own) return
+      if (answer !== undefined) {
+        const theirs = Number(answer.version) || 0
+        if (theirs > HOST_VERSION || (theirs === HOST_VERSION && named.port < own.port)) {
+          await stepDown($, own)
+          return
+        }
+        if (theirs < HOST_VERSION) await post($, named, '/api/quit', {})
+      }
+    }
+    if (editor === own) await $.fs.write(`${$.plugin.root}/server/live.json`, JSON.stringify(own))
+  } finally {
+    isSettling = false
+  }
+}
+
+/** Stops this session's own server: from its next check-in it uses the one live.json names. */
+async function stepDown($: $, own: { port: number; token: string }): Promise<void> {
+  isSteppingDown = true
+  try {
+    await post($, own, '/api/quit', {})
+    // The server's output ends as it exits, and runEditor then lets go of it.
+    for (let tries = 0; isEditorRunning && tries < 20; tries += 1) await $.clock.sleep(100)
+  } finally {
+    isSteppingDown = false
+  }
 }
 
 /** Stops the older server (politely, else by its pid) and starts this session's own. */
 async function takeOver($: $, from: { port: number; token: string; pid?: number }): Promise<void> {
+  // Every session with newer code finds the older server at once: one of them replaces it.
+  if (!(await claimHost($))) return
   const asked = await post($, from, '/api/quit', {})
   if (asked === undefined && from.pid !== undefined) {
     // A server from before the polite way: end its process.
@@ -1659,7 +1748,9 @@ async function runEditor($: $): Promise<void> {
         }
         if (message.type === 'listening' && typeof message.port === 'number') {
           hasStarted = true
-          editor = { port: message.port, token }
+          // The server has just written live.json: its pid is there for a session that must end it.
+          const written = await liveLink($)
+          editor = { port: message.port, token, ...(written?.port === message.port && written.pid !== undefined ? { pid: written.pid } : {}) }
           // A note that the editor stopped or couldn't start is stale once it listens.
           if (/^(Editor stopped|Editor couldn't start|The node editor)/.test(await read($, noticeAtom))) await setNotice($, '')
           // The CLI finds the editor's server by this port and the token beside it.
@@ -1675,7 +1766,8 @@ async function runEditor($: $): Promise<void> {
         }
       }
     }
-    await setNotice($, 'Editor stopped. Run /agent-flow to restart it.')
+    // Stepping down for another session's server is no stop to tell the person of.
+    if (!isSteppingDown) await setNotice($, 'Editor stopped. Run /agent-flow to restart it.')
   } catch (err) {
     await setNotice(
       $,
@@ -1898,10 +1990,11 @@ export const register: Register = on => {
     const recent = Array.isArray(read8) ? read8 : []
     const typed = [...recent].reverse().find(m => m.role === 'user' && m.text.trim() !== '' && !m.text.trim().startsWith('<') && !m.text.includes('<system-reminder>'))
     if (typed !== undefined) lastTyped = { text: oneLine(typed.text), at: 0 }
-    // One editor server for every session: start it here only when none answers.
-    // The server lives as long as this module, and its loop ends with it.
+    // One editor server for every session: start it here only when none answers and
+    // no other session is starting it. The server lives as long as this module, and
+    // its loop ends with it.
     await ensureStarted($)
-    if (!(await checkIn($))) void runEditor($)
+    if (!(await checkIn($))) void hostHere($)
     void listWorkflowFiles($).catch(() => undefined)
 
     return next(e)
@@ -1942,12 +2035,15 @@ export const register: Register = on => {
       $.store.set(STORE_VIEWING, sessionId).catch(() => undefined),
     ])
     // Starts the editor's server again if none answers; the loop outlives this command.
-    if (!(await checkIn($))) void runEditor($)
+    if (!(await checkIn($))) void hostHere($)
     else if (editor !== undefined) void pushState($)
     else if (link !== undefined) void post($, link, '/api/op', { op: { op: 'view', session: sessionId }, rev: 0 })
     let url = await read($, editorUrlAtom)
-    for (let tries = 0; url === '' && tries < 20; tries += 1) {
+    // Another session may be the one starting the server, and that takes longer to
+    // show here: its address comes with the first check-in that it answers.
+    for (let tries = 0; url === '' && tries < (isEditorRunning ? 20 : 60); tries += 1) {
       await $.clock.sleep(150)
+      if (!isEditorRunning && tries % 4 === 3) await checkIn($)
       url = await read($, editorUrlAtom)
     }
     if (url === '') return { text: "The node editor didn't start. Check that Node.js is on the PATH." }
