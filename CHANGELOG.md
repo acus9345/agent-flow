@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Fixed: when the shared editor server went away, each open session could start its own, so the editor showed one chat and the others sat on servers nobody looked at. Sessions now agree on which one starts it, and a session whose server is not the one in use shuts it and joins the other. A session with this fix also takes the editor over from one without it.
+- New check `tests/verify-hosts.mjs` (run with Bun): several sessions at once against real servers, through a lost server, a taken port, an older server and a store that will not lock.
+
 ## [0.1.29] - 2026-12-21
 
 - Dictation: a microphone button beside Send. Words appear while you speak, and when you stop (click the mic again or press Enter) the whole recording is read again for the final text; Esc throws it away. It runs on your computer with Whisper large-v3-turbo, on the graphics card when it can, with the words already in the box and the chart's step names as hints. Run `af dictation setup` once (about 3 GB with the graphics-card libraries, 1.7 GB without). The model unloads after 10 minutes unused.

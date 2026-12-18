@@ -309,6 +309,25 @@ test('a session with newer code takes the editor over from one with older code',
   expect(seen.spawns[0]?.[1]).toMatch(/server[\/]server.mjs$/)
 })
 
+test('a session leaves the editor to the session that is starting it', async ($, on) => {
+  // No server answers yet, and another session said a moment ago that it starts one.
+  const seen = engine(on, { stored: { 'editor-host': { by: 'another-session', at: Date.now() } } })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await seen.clock.settle()
+  await seen.clock.advance(4_000)
+
+  // Before, each session that missed the server started its own, on the next free port.
+  expect(seen.spawns).toHaveLength(0)
+})
+
+test('a session starts the editor once the one that was starting it has gone quiet', async ($, on) => {
+  const seen = engine(on, { stored: { 'editor-host': { by: 'another-session', at: Date.now() - 60_000 } } })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await seen.clock.settle()
+
+  expect(seen.spawns[0]?.[1]).toMatch(/server[\\/]server\.mjs$/)
+})
+
 test('each agent can be given an effort, and so can each session a run goes to', async ($, on) => {
   const seen = engine(on, {
     editorLines: [
