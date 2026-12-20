@@ -12,6 +12,7 @@
 use std::fs;
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -20,7 +21,7 @@ use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::platform::windows::WindowBuilderExtWindows;
 use tao::window::{Icon, ResizeDirection, WindowBuilder};
-use wry::{WebContext, WebViewBuilder};
+use wry::{PermissionKind, PermissionResponse, WebContext, WebViewBuilder};
 
 const CLASS: &str = "AgentFlowApp";
 const TITLE: &str = "Agent Flow";
@@ -67,11 +68,30 @@ fn main() {
     let start = given.clone().or_else(live_url);
     let mut current = start.clone().unwrap_or_default();
     let ipc_proxy = proxy.clone();
+    // The microphone, for dictation in the editor's composer: allowed without WebView2's
+    // own prompt, only while the page shown is the local editor this app loaded.
+    let editor = Arc::new(Mutex::new(current.clone()));
+    let page = Arc::new(Mutex::new(String::new()));
+    let (page_seen, page_now, editor_now, editor_loaded) = (page.clone(), page, editor.clone(), editor);
     let mut web = WebViewBuilder::new_with_web_context(&mut context)
         .with_background_color((BG.0, BG.1, BG.2, 255))
         .with_initialization_script(INIT_SCRIPT)
         .with_ipc_handler(move |req| {
             let _ = ipc_proxy.send_event(UserEvent::Ipc(req.body().clone()));
+        })
+        .with_on_page_load_handler(move |_, url| {
+            if let Ok(mut seen) = page_seen.lock() {
+                *seen = url;
+            }
+        })
+        .with_permission_handler(move |kind| {
+            let page = page_now.lock().map(|p| p.clone()).unwrap_or_default();
+            let editor = editor_now.lock().map(|e| e.clone()).unwrap_or_default();
+            if kind == PermissionKind::Microphone && same_local_editor(&page, &editor) {
+                PermissionResponse::Allow
+            } else {
+                PermissionResponse::Default
+            }
         });
     web = match &start {
         Some(url) if reachable(url) => web.with_url(url),
@@ -106,6 +126,9 @@ fn main() {
             Event::UserEvent(UserEvent::Load(url)) => {
                 if url != current || !reachable(&current) {
                     current = url.clone();
+                }
+                if let Ok(mut editor) = editor_loaded.lock() {
+                    *editor = url.clone();
                 }
                 let _ = webview.load_url(&url);
             }
@@ -200,6 +223,21 @@ fn live_url() -> Option<String> {
         return None;
     }
     Some(format!("http://127.0.0.1:{port}/?t={token}"))
+}
+
+/// The port of an `http://127.0.0.1:<port>` or `http://localhost:<port>` address.
+fn local_port(url: &str) -> Option<u16> {
+    let authority = url.strip_prefix("http://")?.split(['/', '?', '#']).next()?;
+    let (host, port) = authority.rsplit_once(':')?;
+    if host != "127.0.0.1" && host != "localhost" {
+        return None;
+    }
+    port.parse::<u16>().ok().filter(|p| *p > 0)
+}
+
+/// Whether the page shown is on the local editor's port (by either local name).
+fn same_local_editor(page: &str, editor: &str) -> bool {
+    matches!((local_port(page), local_port(editor)), (Some(a), Some(b)) if a == b)
 }
 
 /// Whether the editor's server takes connections at that address now.

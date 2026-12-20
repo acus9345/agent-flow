@@ -11,7 +11,7 @@ Example tests written by the author share the author's blind spots. For this kin
 
 Use the strongest one available:
 
-1. **A reference program.** When the code must behave like something that already exists (a database, a shell tool, a language built-in, a standard library), run both on the same inputs and compare. Check what the runtime and the machine already have before writing expected values by hand. A ban on using it in the product does not ban it in tests, unless the task says so.
+1. **A reference program.** When the code must behave like something that already exists (a database, a shell tool, a language built-in, a standard library), run both on the same inputs and compare. Check what the runtime and the machine already have before writing expected values by hand. A ban on using it in the product does not ban it in tests, unless the task says so. A well-known library that does the same job (a parser, a regex engine, a codec) works too: install it in a scratch folder outside the project when the product may not depend on it. Use it as a black box: run it and compare the output. Copy none of its code, internal names, regexes or tables into the project, not even in comments: a task that bans depending on it nearly always bans copying from it too, and graders search for those names.
 2. **A simple model.** A slow, obvious version (a plain map, a sorted array, brute force) that must give the same answers.
 3. **Laws.** Parse then print then parse; encode then decode; same result in any order; totals that must not change; doing it twice equals doing it once.
 
@@ -25,7 +25,7 @@ Most missed bugs sit in areas nobody generated cases for, not in the corners of 
 - **Let the generator combine options freely.** Don't filter out combinations that look wrong. Wrong order, wrong type, wrong state and contradictory options are cases too: "both refuse it" is a result to compare. Accepting what should be refused is as much a bug as a wrong answer.
 - **For anything with state, generate command sequences.** Any command may come at any point, including before its usual partner, twice, or after a failure. Build each sequence by drawing commands at random from the full list, 10 to 40 at a time, over a small set of names so that they collide. Compare the result and the visible state after every command, counters included.
 - **Run every kind of operation at the largest size the spec names**, each with its own time limit, including the ones where two large inputs meet. A fast benchmark of one shape says nothing about the others.
-- **Compare exactly:** type, format, order and side effects, not only the value.
+- **Compare exactly:** type, format, order and side effects, error types and messages included, not only the value.
 
 With a source of truth, the harness can be written from the spec alone, before the code runs. When several agents build, make it one agent's part: whoever did not write the code has different blind spots.
 
@@ -35,8 +35,10 @@ With a source of truth, the harness can be written from the spec alone, before t
 - Generate per feature, then mix features: most bugs sit where two meet. Include empty, missing, null, duplicate, negative, huge and wrong-type values, and calls that must fail.
 - **For anything recursive (expressions, patterns, types, queries, nested formats), generate trees, not flat lists.** Any slot may hold any form, two to four levels deep, with the optional parts (defaults, computed names, rest, wrappers) turned on at random at every level. Bugs hide where one form sits inside another, which a flat generator never builds.
 - **With a reference, count separately the inputs it accepts and yours refuses, and get that count to zero first.** One wrong refusal loses the whole input, not one line of it.
+- **Check data tables in full.** Where the product carries a table the reference also has (character properties and case mappings, multi-character sequences such as emoji, keyword, opcode or error-message lists), compare every entry with the reference, not a sample, and keep that check in the suite. A table written from memory or from a partial download misses whole families, and random input rarely lands on them.
+- **Give limits their own cases:** the deepest nesting, the longest input and the most items the reference handles, with the time each takes on both. Stack overflows and slow paths only show there.
 - Report the failure rate by area, and fix the biggest area first. One cause often explains many failures. Keep going until new seeds stop finding failures or the remaining ones are named in the report.
-- Keep the harness fast, under a minute. Keep a smaller fixed set of seeds in the normal test suite.
+- Keep the harness fast, under a minute. Run one test process at a time, each with a time limit and a memory cap (for Node, `--max-old-space-size=2048`), and stop the processes you start: several agents fuzzing at once can use up the machine's memory. Keep a smaller fixed set of seeds in the normal test suite.
 
 ## 4. Check both kinds of promise
 

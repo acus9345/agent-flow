@@ -10,6 +10,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFile, execFileSync, spawn } from 'node:child_process'
+import { handleDictate } from './dictation.mjs'
 
 const { detectLocalAgents, discoverLocalModels, runLocalAgent } = await import('../cli/run-local.mjs')
 const { itemsFrom, slim, splitBack } = await import('../hooks/transcript.ts')
@@ -1056,6 +1057,14 @@ const server = createServer((req, res) => {
         res.writeHead(500, { 'content-type': 'application/json' })
         res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }))
       }
+    })
+    return
+  }
+  // Voice dictation: the recording goes to the local Whisper worker (dictation.mjs).
+  if (u.pathname === '/api/dictate' && req.method === 'POST') {
+    handleDictate(req, res, u).catch(() => {
+      if (!res.headersSent) res.writeHead(500)
+      res.end()
     })
     return
   }

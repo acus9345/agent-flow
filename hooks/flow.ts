@@ -47,6 +47,24 @@ export function effortOf(value: unknown, fallback = ''): string {
   return typeof value === 'string' && EFFORTS.some(e => e.value === value) ? value : fallback
 }
 
+/**
+ * The mode slider's stops, left to right. Workflow runs the steps as drawn; the others are
+ * auto mode, going further on substantive tasks at each stop (and costing more).
+ */
+export type ModeLevel = 'workflow' | 'auto' | 'thorough' | 'max'
+export const MODE_LEVELS: readonly ModeLevel[] = ['workflow', 'auto', 'thorough', 'max']
+
+export function modeLevel(flow: Pick<Flow, 'auto' | 'depth'>): ModeLevel {
+  return flow.auto !== true ? 'workflow' : flow.depth ?? 'auto'
+}
+
+/** The flow at a mode level: `auto` and `depth` set to match, nothing else changed. */
+export function withModeLevel(flow: Flow, level: ModeLevel): Flow {
+  const { auto: _a, depth: _d, ...rest } = flow
+  if (level === 'workflow') return rest
+  return level === 'auto' ? { ...rest, auto: true } : { ...rest, auto: true, depth: level }
+}
+
 export const MAX_LOOPS = 10
 export const MAX_ROUNDS = 6
 export const MAX_PARTICIPANTS = 12
@@ -581,6 +599,7 @@ export function normalizeFlow(stored: unknown): Flow {
     squads,
     checkpoint: bool(stored.checkpoint, false),
     ...(bool(stored.auto, false) ? { auto: true } : {}),
+    ...(bool(stored.auto, false) && (stored.depth === 'thorough' || stored.depth === 'max') ? { depth: stored.depth } : {}),
     ...(stored.tailorHandoff === false ? { tailorHandoff: false } : {}),
     ...(extraModels.length > 0 ? { extraModels } : {}),
     ...(disabledModels.length > 0 ? { disabledModels } : {}),
@@ -658,6 +677,9 @@ When you are asked to review a fix, check only the fix, the issues it answers an
 
 End your report with exactly one line: VERDICT: PASS (no blocking issues) or VERDICT: FAIL.`
 
+const HUNT_TASK = `Find what the build's own tests missed. Spawn fresh hunter subagents in one message: one per area the spec names, with the small ones grouped so each hunter has about the same to check (3 to 6 hunters). When the reference can be run, it judges every case, so a mid-tier model is enough for them; without one, use the strongest. Give each only the spec, its area, the reference to compare with, how to run the product, and a scratch folder of its own outside the project: not your tests or notes, because fresh eyes are the point. Tell them to load the hard-tests skill, write many new cases for their area (every feature the spec lists there, mixed with the others, input that must be refused, the largest sizes; not hostile objects such as proxies or throwing getters unless the spec names them), run them on both, use the reference only by running it, never by reading its source, compare the output exactly, error types and messages included, change no project files, run one test process at a time with a time limit and a memory cap (for Node, \`--max-old-space-size=2048\`) and stop every process they start, since many hunters at once can use up the machine's memory, and report each difference as a minimal repro with the expected and actual output, grouped by cause.
+Then fix every difference yourself, biggest cause first, from the spec and the reference's output, copying none of its code or internal names: add each repro to the test suite, widen your generators so they would find that family of bugs, and rerun the whole suite. Hunt a second round only when the first found bugs in input that a user or a test suite would plausibly write, and only in those areas: resume those hunters with SendMessage (a one-shot runner starts them again with the causes already fixed) to rerun their cases, then look where they have not yet. When it found only rare corners, fix them and stop. At most 2 rounds. Report what each round found and what is still known to be wrong.`
+
 /**
  * Whole workflows to start a task from. Auto mode picks the one whose `use` fits the
  * task and adapts it; the person can load one from the sidebar. Steps only use the
@@ -695,6 +717,12 @@ export function builtInTemplates(): FlowTemplate[] {
       edge('verify', 'fix', 'next', { when: FAIL, payload: 'failures' }),
       edge('review', 'fix', 'next', { when: FAIL, payload: 'failures' }),
       edge('fix', 'verify', 'loop', { max: 2, onLimit: 'ask', payload: 'diff' }),
+    ]),
+    t('build-and-hunt', 'Build, then hunt', 'Building something that must behave exactly like an existing program, language or standard (an interpreter, a parser, a regex or query engine, a file format, an emulator) when quality matters more than cost: one agent builds it, then fresh hunters, one per area of the spec, compare it with the reference and the builder fixes what they find.', [
+      node({ id: 'build', title: 'Build it', kind: 'main', task: 'Load the hard-tests skill, then build the whole thing from the spec. As soon as the first version runs, write a harness that compares it with the reference on seeded cases for every area the spec names, and fix until it runs clean. Keep the test suite green.' }),
+      node({ id: 'hunt', title: 'Hunt and fix', kind: 'main', task: HUNT_TASK }),
+    ], [
+      edge('build', 'hunt', 'next'),
     ]),
     t('parallel-feature', 'Feature in parallel parts', 'Work too big for one agent to hold: separate modules that would each fill a session of their own.', [
       node({ id: 'plan', title: 'Plan the parts', kind: 'main', task: 'Split the work into 2–3 parts that can each be built and tested without the others, each with its own files, interface and requirements. When the spec already sets the modules and their interfaces, just assign them and start the builders: no written plan. Keep shared files and whatever joins the parts for yourself.' }),
@@ -1021,6 +1049,7 @@ export type FlowOp =
   | { op: 'every'; on: boolean }
   | { op: 'checkpoint'; on: boolean }
   | { op: 'auto'; on: boolean }
+  | { op: 'mode'; level: ModeLevel }
   | { op: 'tailor-handoff'; on: boolean }
   | { op: 'extra-models'; models: string[] }
   | { op: 'disabled-models'; models: string[] }
@@ -1091,6 +1120,8 @@ export function parseOp(raw: unknown): FlowOp | undefined {
       return { op: 'checkpoint', on: raw.on === true }
     case 'auto':
       return { op: 'auto', on: raw.on === true }
+    case 'mode':
+      return MODE_LEVELS.includes(raw.level as ModeLevel) ? { op: 'mode', level: raw.level as ModeLevel } : undefined
     case 'tailor-handoff':
       return { op: 'tailor-handoff', on: raw.on !== false }
     case 'extra-models': {
@@ -1186,15 +1217,16 @@ export function applyOp(flow: Flow, op: FlowOp): { flow: Flow; added?: string } 
       return { flow: autoLayout(flow) }
     case 'reset':
       // The squads are the person's: a reset of the steps keeps them.
-      return { flow: { ...defaultFlow(), everyPrompt: flow.everyPrompt, squads: flow.squads, checkpoint: flow.checkpoint, ...(flow.auto ? { auto: true } : {}), ...(flow.tailorHandoff === false ? { tailorHandoff: false } : {}), ...(flow.extraModels?.length ? { extraModels: flow.extraModels } : {}), ...(flow.disabledModels?.length ? { disabledModels: flow.disabledModels } : {}), ...(flow.memory ? { memory: flow.memory } : {}), ...(flow.library ? { library: flow.library } : {}), ...(flow.templates ? { templates: flow.templates } : {}) } }
+      return { flow: { ...defaultFlow(), everyPrompt: flow.everyPrompt, squads: flow.squads, checkpoint: flow.checkpoint, ...(flow.auto ? { auto: true } : {}), ...(flow.auto && flow.depth ? { depth: flow.depth } : {}), ...(flow.tailorHandoff === false ? { tailorHandoff: false } : {}), ...(flow.extraModels?.length ? { extraModels: flow.extraModels } : {}), ...(flow.disabledModels?.length ? { disabledModels: flow.disabledModels } : {}), ...(flow.memory ? { memory: flow.memory } : {}), ...(flow.library ? { library: flow.library } : {}), ...(flow.templates ? { templates: flow.templates } : {}) } }
     case 'every':
       return { flow: { ...flow, everyPrompt: op.on } }
     case 'checkpoint':
       return { flow: { ...flow, checkpoint: op.on } }
-    case 'auto': {
-      const { auto: _was, ...rest } = flow
-      return { flow: op.on ? { ...rest, auto: true } : rest }
-    }
+    case 'auto':
+      // Turning auto on keeps the depth it had; turning it off is the Workflow stop.
+      return { flow: op.on ? { ...flow, auto: true } : withModeLevel(flow, 'workflow') }
+    case 'mode':
+      return { flow: withModeLevel(flow, op.level) }
     case 'tailor-handoff': {
       const { tailorHandoff: _was, ...rest } = flow
       return { flow: op.on ? rest : { ...rest, tailorHandoff: false } }

@@ -18,3 +18,5 @@ app/target/
 # OS / editor noise
 .DS_Store
 Thumbs.db
+*.old[0-9]
+__pycache__/

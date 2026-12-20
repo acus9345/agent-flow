@@ -161,14 +161,25 @@
      App Shell — Seamless Two-Tone Split (#1F1F1F Sidebar + #191919 Workspace)
      ========================================================================== */
   #app {
+    --sidew: 262px;   /* the sidebar's width; dragged at its right edge (#sideGrip) */
+    position: relative;
     display: grid;
     grid-template-rows: 44px minmax(0, 1fr);
-    grid-template-columns: 262px minmax(0, 1fr);
+    grid-template-columns: var(--sidew) minmax(0, 1fr);
     height: 100%;
     background: var(--bg);
     transition: grid-template-columns 260ms var(--ease-spring);
   }
   html.noside #app { grid-template-columns: 0px minmax(0, 1fr); }
+  html.side-resizing #app, html.side-resizing .top-side { transition: none; }
+
+  /* The sidebar's right edge: drag to resize, like the Messages panel's left edge. */
+  #sideGrip { position: absolute; top: 44px; bottom: 0; left: calc(var(--sidew) - 4px); width: 8px; cursor: col-resize; z-index: 10; touch-action: none; }
+  #sideGrip::after { content: ''; position: absolute; left: 3px; top: 0; bottom: 0; width: 2px; background: transparent; transition: background-color .14s; }
+  #sideGrip:hover::after, #sideGrip.on::after, #sideGrip:focus-visible::after { background: var(--claude); }
+  #sideGrip:focus-visible { outline: none; }
+  html.noside #sideGrip { display: none; }
+  #side.hiding { opacity: 0.45; }
   html.noside #side {
     border-right-color: transparent;
     visibility: hidden;
@@ -180,7 +191,7 @@
     transform: translateX(-10px);
   }
 
-  /* Top Bar: left 262px seamlessly continues #1F1F1F sidebar; right is #191919 */
+  /* Top Bar: left part (the sidebar's width) seamlessly continues #1F1F1F sidebar; right is #191919 */
   #top {
     grid-column: 1 / -1;
     display: flex;
@@ -192,7 +203,7 @@
   #top :focus-visible { outline-offset: -2px; }
 
   .top-side {
-    width: 262px;
+    width: var(--sidew);
     flex: none;
     display: flex;
     align-items: center;
@@ -909,16 +920,22 @@
     transition: left 260ms var(--ease-spring), width 260ms var(--ease-spring), opacity 180ms ease;
   }
   .cx-top { display: none; }
+  /* Measured from the Claude desktop composer: 44px tall on one line, a 1px #404040 border, 12px corners.
+     The add, mic and send buttons are 28px circles 8px in from the outer edge and 8px apart. */
   .cx-box {
+    --pad: 7px;
+    --btn: 28px;
+    --gap: 8px;
     background: var(--composer);
-    border: 1px solid #3f3f3f;
-    border-radius: 14px;
-    padding: 10px 12px 8px;
-    box-shadow: 0 8px 26px rgba(0, 0, 0, 0.34);
-    transition: border-color 180ms ease, box-shadow 220ms var(--ease-out);
+    border: 1px solid #404040;
+    border-radius: 12px;
+    padding: var(--pad);
+    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.26);
+    transition: border-color 160ms ease;
   }
-  .cx-box:focus-within { border-color: #5c5a55; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.44), 0 0 0 1px rgba(217, 119, 87, 0.16); }
+  .cx-box:focus-within { border-color: #5c5c5c; }
   #cxFiles, .cvfiles { display: none; flex-wrap: wrap; gap: 6px; padding: 0 4px 8px 0; }
+  #cxFiles { padding: 1px 1px 4px; }
   .cxf {
     display: flex; align-items: center; gap: 6px; max-width: 220px;
     padding: 3px 3px 3px 8px;
@@ -934,22 +951,47 @@
   .cxx:hover { background: #3b3b3b; color: var(--text); }
   @media (pointer: coarse) { .cxx { width: 44px; height: 44px; } }
 
-  .cx-input-line { display: flex; flex-direction: column; gap: 6px; }
+  /* One row while the text fits: add | text | mic | send. */
+  .cx-input-line {
+    display: grid;
+    grid-template-columns: var(--btn) minmax(0, 1fr) var(--btn) var(--btn);
+    grid-template-areas: "add text mic send";
+    align-items: center;
+    column-gap: var(--gap);
+  }
+  #cxAdd { grid-area: add; }
+  #task { grid-area: text; }
+  #cxMic { grid-area: mic; }
+  #run { grid-area: send; }
+  /* Text that wraps, or files attached: the text takes the full width and the buttons move under it. */
+  .cx-box.stack .cx-input-line { grid-template-areas: "text text text text" "add . mic send"; row-gap: 6px; }
+  .cx-box.stack #task { padding: 3px var(--gap) 1px; }
   #task {
     width: 100%;
     min-width: 0;
-    min-height: 24px;
-    max-height: 160px;
+    height: var(--btn);
+    min-height: var(--btn);
+    max-height: 180px;
     resize: none;
     border: 0;
     background: transparent;
-    padding: 2px 2px 4px;
-    font-size: 14px;
-    line-height: 1.48;
+    padding: 4px 0;
+    font-size: 15px;
+    line-height: 20px;
     color: var(--text);
     overflow-y: auto;
     overscroll-behavior: contain;
   }
+  #task[readonly] { caret-color: transparent; }
+  #composer .chip.icon { width: var(--btn); height: var(--btn); border-radius: 50%; color: var(--text-2); }
+  #composer .chip.icon:hover { background: rgba(255, 255, 255, 0.07); color: var(--text); }
+  #composer .chip.icon svg { width: 18px; height: 18px; }
+  /* Dictation: the ring grows with the voice level; a pulse while the words are worked out. */
+  #cxMic { position: relative; }
+  #cxMic.rec, #cxMic.rec:hover { color: var(--claude); background: rgba(217, 119, 87, 0.16); }
+  #cxMic.rec::after { content: ''; position: absolute; inset: 0; border-radius: 50%; box-shadow: 0 0 0 calc(var(--lvl, 0) * 6px) rgba(217, 119, 87, 0.26); pointer-events: none; }
+  #cxMic.wait svg { animation: runBusy 1.1s ease-in-out infinite; }
+  @media (prefers-reduced-motion: reduce) { #cxMic.rec::after { box-shadow: 0 0 0 2px rgba(217, 119, 87, 0.26); } }
   #task:focus { border: 0; outline: none; }
   #task::placeholder { color: #9e9c96; }
 
@@ -959,8 +1001,10 @@
     align-items: center;
     justify-content: flex-end;
     gap: 6px;
-    padding: 6px 4px 0;
+    padding: 7px 4px 0;
   }
+  .cx-meta .chip { font-size: 13.5px; }
+  /* The Messages panel's composer keeps its row of buttons under the text. */
   .cx-row { display: flex; align-items: center; gap: 4px; }
   .cx-row .grow { flex: 1; }
   .chip, #sess.chip, #every.chip {
@@ -982,7 +1026,8 @@
   .chip .cv { width: 10px; height: 10px; flex: none; opacity: 0.75; }
   .chip .cl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #mode.chip.on { color: var(--text); }
-  #every.chip.on { color: var(--warning); background: rgba(223, 175, 82, 0.14); }
+  #every.chip.on { color: #e3b04b; background: #262626; }
+  #every.chip.on:hover { background: #2e2e2e; }
   .cx-ring {
     width: 14px;
     height: 14px;
@@ -994,8 +1039,8 @@
   }
 
   #run {
-    width: 30px;
-    height: 30px;
+    width: var(--btn, 28px);
+    height: var(--btn, 28px);
     padding: 0;
     border-radius: 50%;
     border: 0;
@@ -1467,6 +1512,48 @@
   .mrow.prow .cv-av { grid-row: 1 / span 2; }
   .mrow.prow .mn, .mrow.prow .md { grid-column: 2; }
   .mrow.prow .mk { grid-column: 3; }
+  /* Mode slider, Codex-style: the stop's name over a thick track with a dot per stop. The box opens
+     upward from the task box, so the warning line that appears at Max grows it upward and the track
+     stays under the pointer. Thumb centres run from --thumb/2 to 100% - --thumb/2. */
+  /* Sizes measured from the reference picker beside ours at one scale (it is 0.67 times our first
+     version): a 12px inset on the sides and below the track, and an outer corner (16px) a little
+     rounder than the track's ends (13px), never tighter than them. It opens above the Mode button,
+     right edges lined up, so it grows upward and away from the button. */
+  #modepop[data-for="mode"] { --inset: 12px; --track: 26px; --thumb: 30px; width: min(256px, calc(100vw - 16px)); padding: 0; border-radius: calc(var(--track) / 2 + 3px); animation: fadeIn 100ms ease-out; }
+  .mslide { display: grid; justify-items: center; padding: 10px var(--inset) calc(var(--inset) - (var(--thumb) - var(--track)) / 2); }
+  .mslide .mhead { display: grid; place-items: center; height: 20px; }
+  .mslide .mhead > span { grid-area: 1 / 1; white-space: nowrap; transition: opacity 300ms ease, filter 300ms ease; }
+  .mslide .mtitle { font-size: 15px; font-weight: 600; line-height: 20px; color: var(--claude); }
+  /* Sliding up to Max: the title fades out, the warning sweeps in where it was, holds, then hands back. */
+  .mslide .mwarn { font-size: 13.5px; font-weight: 600; line-height: 20px; opacity: 0; color: transparent; background: linear-gradient(90deg, var(--claude) 0 38%, #f7c9b4 50%, var(--claude) 62% 100%) 0 0 / 300% 100% no-repeat; -webkit-background-clip: text; background-clip: text; }
+  .mslide.flash .mtitle { opacity: 0; filter: blur(2px); }
+  .mslide.flash .mwarn { opacity: 1; animation: mSweep 1000ms var(--ease-out) 100ms both; }
+  @keyframes mSweep { from { background-position: 0 0; } to { background-position: 100% 0; } }
+  @media (prefers-reduced-motion: reduce) { .mslide .mhead > span { transition: opacity 150ms linear; filter: none; } .mslide.flash .mwarn { animation: none; } }
+  /* The bar and its dots are drawn under a transparent range input, so the thumb passes over the dots. */
+  .mslide .mtrack { position: relative; width: 100%; height: var(--thumb); margin-top: 10px; }
+  .mslide .mbar { position: absolute; inset-inline: 0; top: 50%; height: var(--track); border-radius: calc(var(--track) / 2); transform: translateY(-50%); background: linear-gradient(to right, var(--claude) 0 var(--fill, 0%), var(--line-2) var(--fill, 0%)); }
+  .mslide .mdot { position: absolute; top: 50%; width: 4px; height: 4px; border-radius: 50%; background: var(--dim); transform: translate(-50%, -50%); pointer-events: none; }
+  .mslide .mdot.on { background: rgba(255, 255, 255, 0.6); }
+  .mslide input[type=range] { -webkit-appearance: none; appearance: none; position: relative; z-index: 1; display: block; width: 100%; height: var(--thumb); margin: 0; background: transparent; cursor: default; }
+  .mslide input[type=range]:active { cursor: grabbing; }
+  .mslide input[type=range]::-webkit-slider-runnable-track { height: var(--track); background: transparent; }
+  .mslide input[type=range]::-moz-range-track { height: var(--track); background: transparent; }
+  .mslide input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: var(--thumb); height: var(--thumb); margin-top: calc((var(--track) - var(--thumb)) / 2); border: 0; border-radius: 50%; background: #fff; transition: transform var(--dur-fast) var(--ease-out); }
+  .mslide input[type=range]::-moz-range-thumb { width: var(--thumb); height: var(--thumb); border: 0; border-radius: 50%; background: #fff; transition: transform var(--dur-fast) var(--ease-out); }
+  /* Held: the thumb grows a little, as in the reference. */
+  .mslide input[type=range]:active::-webkit-slider-thumb { transform: scale(1.12); }
+  .mslide input[type=range]:active::-moz-range-thumb { transform: scale(1.12); }
+  @media not (forced-colors: active) {
+    .mslide input[type=range]:focus-visible { outline: none; }
+    .mslide input[type=range]:focus-visible::-webkit-slider-thumb { outline: 2px solid var(--claude); outline-offset: 2px; }
+    .mslide input[type=range]:focus-visible::-moz-range-thumb { outline: 2px solid var(--claude); outline-offset: 2px; }
+  }
+  @media (forced-colors: active) { .mslide input[type=range] { -webkit-appearance: auto; appearance: auto; } .mslide .mbar, .mslide .mdot { display: none; } }
+  /* The Mode button while its picker is open, and its label changing. */
+  #mode.chip.open { background: var(--hover); color: var(--text); }
+  @keyframes blurIn { from { opacity: 0; filter: blur(3px); } }
+  #mode .cl.swap { animation: blurIn 160ms var(--ease-out); }
 
   #menu { position: fixed; z-index: 35; padding: 5px; min-width: 196px; animation: popIn 160ms var(--ease-spring); transform-origin: top left; }
   #menu button { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 6px 10px; border-radius: 7px; font-size: 13px; color: var(--text-2); }
@@ -1539,6 +1626,7 @@
     </div>
     <div class="side-foot"><button class="flat navrow" id="sideSettings" title="Settings and help"><span class="sf-av"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></span><span>Settings</span><span class="sf-sub">· Agent Flow</span><svg class="sf-chev" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2.5 4l2.5 2.5L7.5 4"/></svg></button></div>
   </aside>
+  <div id="sideGrip" role="separator" aria-orientation="vertical" aria-controls="side" aria-label="Resize sidebar; drag to the left edge to hide" tabindex="0" title="Drag to resize, or to the left edge to hide. Double-click for the default width."></div>
   <div id="modepop" role="menu"></div>
   <div id="listpop">
     <div id="sqPane"><div class="side-head"><h4>Squads</h4><button class="flat" id="sqAdd" title="New squad">+</button></div><div id="sqPlace" role="status"><span></span><button type="button" id="sqPlaceCancel">Cancel</button></div><div id="sqList"></div></div>
@@ -1569,12 +1657,10 @@
         <div id="cxFiles"></div>
         <div class="cx-input-line">
           <input type="file" id="cxPick" multiple hidden>
+          <button class="chip icon" id="cxAdd" title="Add files or photos" aria-label="Add files or photos"><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M9 2.5v13M2.5 9h13"/></svg></button>
           <textarea id="task" rows="1" placeholder="Task, e.g. add a --verbose flag" spellcheck="false"></textarea>
-          <div class="cx-row">
-            <button class="chip icon" id="cxAdd" title="Add files or photos"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v10M3 8h10"/></svg></button>
-            <span class="grow"></span>
+          <button class="chip icon" id="cxMic" title="Dictate" aria-label="Dictate" aria-pressed="false"><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="6.3" y="1.8" width="5.4" height="9.4" rx="2.7"/><path d="M3.4 8.6a5.6 5.6 0 0 0 11.2 0M9 14.2v2"/></svg></button>
             <button id="run" title="Run the workflow"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg></button>
-          </div>
         </div>
       </div>
       <div class="cx-meta">
@@ -2492,7 +2578,14 @@ function renderTop() {
   el('back').disabled = !(S && S.history && S.history.back)
   el('fwd').disabled = !(S && S.history && S.history.forward)
   ev.title = isEvery ? 'Runs on every prompt you type' : 'Runs when you press Enter here'
-  chipText(el('mode'), flow.auto ? 'Auto' : 'Workflow')
+  const modeChip = el('mode'), modeLabel = modeName(flow)
+  if (modeChip.dataset.label !== modeLabel) {
+    const changed = modeChip.dataset.label !== undefined
+    modeChip.dataset.label = modeLabel
+    chipText(modeChip, modeLabel)
+    const cl = modeChip.querySelector('.cl')
+    if (changed && cl) { cl.classList.remove('swap'); void cl.offsetWidth; cl.classList.add('swap') }
+  }
   el('mode').classList.toggle('on', !!flow.auto)
   if (el('modepop').style.display === 'block' && el('modepop').dataset.for !== 'to') fillMode()
   if (S && S.run && S.run.checkpoint) el('statusText').title = 'Checkpoint ' + S.run.checkpoint.slice(0, 10) + ': git reset --hard ' + S.run.checkpoint
@@ -2984,6 +3077,61 @@ el('sideSettings').addEventListener('click', e => { e.stopPropagation(); openSet
 el('sideBtn').addEventListener('click', () => {
   const off = document.documentElement.classList.toggle('noside')
   try { localStorage.setItem('af-side', off ? '0' : '1') } catch {}
+})
+// The sidebar's width: dragged at its right edge, kept for next time; dragged under
+// SIDE_HIDE pixels, it hides on release (and opens at its last width again).
+const SIDE_MIN = 200, SIDE_HIDE = 140
+let sideWidth = 0
+try { sideWidth = Number(localStorage.getItem('af-side-w')) || 0 } catch {}
+// It never takes so much that the canvas gets too narrow to use.
+const sideMax = () => Math.max(SIDE_MIN, Math.min(560, innerWidth - 360))
+const showSideWidth = w => (w ? el('app').style.setProperty('--sidew', Math.min(w, sideMax()) + 'px') : el('app').style.removeProperty('--sidew'))
+function setSideWidth(w) {
+  sideWidth = w
+  showSideWidth(w)
+  try { if (w) localStorage.setItem('af-side-w', String(w)); else localStorage.removeItem('af-side-w') } catch {}
+}
+showSideWidth(sideWidth)
+addEventListener('resize', () => showSideWidth(sideWidth))
+el('sideGrip').addEventListener('pointerdown', e => {
+  if (e.button !== 0) return
+  e.preventDefault(); e.stopPropagation()
+  const grip = el('sideGrip'), side = el('side'), left = el('app').getBoundingClientRect().left
+  const was = sideWidth
+  grip.classList.add('on')
+  document.documentElement.classList.add('side-resizing')
+  grip.setPointerCapture(e.pointerId)
+  let w = side.getBoundingClientRect().width
+  const move = ev => {
+    w = Math.min(sideMax(), ev.clientX - left)
+    side.classList.toggle('hiding', w < SIDE_HIDE)
+    el('app').style.setProperty('--sidew', Math.max(w, SIDE_MIN) + 'px')
+  }
+  const up = () => {
+    grip.classList.remove('on')
+    document.documentElement.classList.remove('side-resizing')
+    side.classList.remove('hiding')
+    grip.removeEventListener('pointermove', move)
+    grip.removeEventListener('pointerup', up)
+    grip.removeEventListener('pointercancel', up)
+    if (w < SIDE_HIDE) {
+      setSideWidth(was)
+      document.documentElement.classList.add('noside')
+      try { localStorage.setItem('af-side', '0') } catch {}
+    } else setSideWidth(Math.round(Math.max(SIDE_MIN, w)))
+  }
+  grip.addEventListener('pointermove', move)
+  grip.addEventListener('pointerup', up)
+  grip.addEventListener('pointercancel', up)
+})
+el('sideGrip').addEventListener('dblclick', () => setSideWidth(0))
+el('sideGrip').addEventListener('keydown', e => {
+  // The width it is going to, not the one it is passing through while it animates.
+  const now = parseFloat(getComputedStyle(el('app')).getPropertyValue('--sidew')) || 262
+  if (e.key === 'ArrowRight') setSideWidth(Math.min(sideMax(), Math.round(now + 40)))
+  else if (e.key === 'ArrowLeft') setSideWidth(Math.max(SIDE_MIN, Math.round(now - 40)))
+  else return
+  e.preventDefault()
 })
 function saveOpen() { try { localStorage.setItem('af-open-squads', JSON.stringify([...openSq])) } catch {} }
 const initials = name => ((name || '').trim().split(/\s+/).map(w => w[0] || '').join('').slice(0, 2) || '?').toUpperCase()
@@ -5414,29 +5562,100 @@ function openMenuAbove(items, anchor) {
   menu.style.top = Math.max(4, r.top - menu.offsetHeight - 6) + 'px'
 }
 // ------------------------------------------------------------------ mode
-// Workflow: the main agent runs the steps as drawn. Auto: it shapes the workflow to the
-// task with the agent-flow CLI (steps, teams, every agent's settings and prompt) as it goes.
+// A slider, left to right. Workflow: the main agent runs the steps as drawn. Auto: it shapes
+// the workflow to the task with the agent-flow CLI (steps, teams, every agent's settings and
+// prompt) as it goes. Thorough and Max: auto mode, going further on substantive tasks.
 const MODES = [
-  [false, 'Workflow', 'Runs the steps as you drew them'],
-  [true, 'Auto', 'The main agent reshapes the workflow, its agents and their prompts to fit the task'],
+  ['workflow', 'Workflow'],
+  ['auto', 'Auto'],
+  ['thorough', 'Thorough'],
+  ['max', 'Max'],
 ]
+function modeOf(f) { return f.auto ? (f.depth === 'thorough' || f.depth === 'max' ? f.depth : 'auto') : 'workflow' }
+function modeName(f) { return { workflow: 'Workflow', auto: 'Auto', thorough: 'Thorough', max: 'Max' }[modeOf(f)] }
+function setMode(level) {
+  if (modeOf(flow) === level) return
+  if (level === 'workflow') { delete flow.auto; delete flow.depth } else { flow.auto = true; if (level === 'auto') delete flow.depth; else flow.depth = level }
+  send({ op: 'mode', level })
+  renderTop()
+}
 function fillMode() {
   const box = el('modepop')
-  box.innerHTML = '<div class="mh">Mode</div>'
-  for (const [on, name, text] of MODES) {
-    const b = document.createElement('button')
-    b.className = 'flat mrow' + (!!flow.auto === on ? ' cur' : '')
-    b.innerHTML = '<span class="mn"></span><span class="md"></span><svg class="mk" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"/></svg>'
-    b.querySelector('.mn').textContent = name
-    b.querySelector('.md').textContent = text
-    b.addEventListener('click', () => {
-      if (!!flow.auto !== on) { flow.auto = on; send({ op: 'auto', on }); renderTop() }
-      closeMode()
-    })
-    box.appendChild(b)
+  const cur = Math.max(0, MODES.findIndex(m => m[0] === modeOf(flow)))
+  // Already open: move the thumb only, so a drag or the arrow keys keep their focus.
+  if (box._showMode && box.querySelector('.mslide')) return box._showMode(cur)
+  box.innerHTML = '<div class="mslide"><div class="mhead" aria-hidden="true"><span class="mtitle"></span><span class="mwarn">Uses your usage limits faster</span></div><div class="mtrack"><span class="mbar"></span><input type="range" min="0" max="3" step="any" aria-label="Mode"></div></div>'
+  const wrap = box.querySelector('.mslide'), range = wrap.querySelector('input'), track = wrap.querySelector('.mtrack')
+  const last = MODES.length - 1
+  const dots = MODES.map((_, i) => {
+    const d = document.createElement('span')
+    d.className = 'mdot'
+    d.style.left = 'calc(var(--thumb) / 2 + ' + i + ' * (100% - var(--thumb)) / ' + last + ')'
+    track.insertBefore(d, range)
+    return d
+  })
+  // v runs from 0 to 3 without steps, so the thumb follows the pointer; the nearest stop is the pick.
+  // The warning shows only on the way up to Max by the person's own hand, as in the reference.
+  let shownI = -1, flashTimer = 0
+  const flash = on => {
+    clearTimeout(flashTimer)
+    if (!on) return wrap.classList.remove('flash')
+    wrap.classList.remove('flash')
+    void wrap.offsetWidth
+    wrap.classList.add('flash')
+    flashTimer = setTimeout(() => wrap.classList.remove('flash'), 1400)
   }
+  const paint = (v, byHand) => {
+    range.value = String(v)
+    track.style.setProperty('--fill', 'calc(var(--thumb) / 2 + ' + v + ' * (100% - var(--thumb)) / ' + last + ')')
+    const i = Math.round(v)
+    range.setAttribute('aria-valuetext', MODES[i][1] + (MODES[i][0] === 'max' ? ', uses your usage limits faster' : ''))
+    wrap.querySelector('.mtitle').textContent = MODES[i][1]
+    if (i !== shownI) {
+      if (i === last && byHand && shownI !== -1) flash(true)
+      else if (i !== last) flash(false)
+      shownI = i
+    }
+    dots.forEach((d, k) => d.classList.toggle('on', k < v))
+  }
+  // The pick is saved as soon as the thumb crosses the middle between two stops, as in the reference.
+  const pick = i => setMode(MODES[i][0])
+  // On release the thumb slides to the nearest stop.
+  let anim = 0
+  const snap = () => {
+    const from = Number(range.value), to = Math.round(from), id = ++anim
+    if (from === to || REDUCED) { anim = 0; return paint(to) }
+    const t0 = performance.now()
+    const step = now => {
+      if (id !== anim) return
+      const k = Math.min(1, (now - t0) / 120)
+      paint(from + (to - from) * (1 - (1 - k) ** 3))
+      if (k < 1) requestAnimationFrame(step); else anim = 0
+    }
+    requestAnimationFrame(step)
+  }
+  range.addEventListener('input', () => { anim = 0; const v = Number(range.value); paint(v, true); pick(Math.round(v)) })
+  range.addEventListener('change', snap)
+  range.addEventListener('pointerup', snap)
+  range.addEventListener('keydown', e => {
+    const i = Math.round(Number(range.value))
+    const to = { ArrowRight: i + 1, ArrowUp: i + 1, PageUp: i + 1, ArrowLeft: i - 1, ArrowDown: i - 1, PageDown: i - 1, Home: 0, End: last }[e.key]
+    if (to === undefined) return
+    e.preventDefault()
+    anim = 0
+    const j = Math.max(0, Math.min(last, to))
+    paint(j, true)
+    pick(j)
+  })
+  // State updates arrive while the thumb is held or sliding (polling, run progress): leave it be.
+  box._showMode = i => { if (!range.matches(':active') && !anim) paint(i) }
+  paint(cur)
 }
-function closeMode() { el('modepop').style.display = 'none' }
+function closeMode() {
+  el('modepop').style.display = 'none'
+  el('mode').classList.remove('open')
+  el('mode').setAttribute('aria-expanded', 'false')
+}
 el('mode').addEventListener('click', e => {
   e.stopPropagation()
   const box = el('modepop')
@@ -5444,13 +5663,24 @@ el('mode').addEventListener('click', e => {
   box.dataset.for = 'mode'
   fillMode()
   box.style.display = 'block'
-  // Above the task box, its left edge under the chip.
-  const r = el('mode').getBoundingClientRect(), top = el('composer').querySelector('.cx-box').getBoundingClientRect().top
-  box.style.left = Math.max(8, Math.min(r.left - 8, innerWidth - box.offsetWidth - 8)) + 'px'
-  box.style.bottom = (innerHeight - top + 8) + 'px'
+  el('mode').classList.add('open')
+  el('mode').setAttribute('aria-expanded', 'true')
+  // The arrow keys work at once, as in the reference.
+  box.querySelector('.mslide input').focus({ preventScroll: true })
+  // Just above the Mode button, right edges lined up (over the task box's corner, like other pickers).
+  const r = el('mode').getBoundingClientRect()
+  box.style.left = Math.max(8, Math.min(r.right - box.offsetWidth, innerWidth - box.offsetWidth - 8)) + 'px'
+  box.style.bottom = (innerHeight - r.top + 8) + 'px'
 })
 document.addEventListener('pointerdown', e => { if (!el('modepop').contains(e.target) && !el('mode').contains(e.target) && !el('cvTo').contains(e.target)) closeMode() })
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMode() })
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return
+  // Escape from inside the picker hands focus back to the button that opened it.
+  const back = el('modepop').style.display === 'block' && el('modepop').contains(document.activeElement)
+  const opener = el('modepop').dataset.for === 'to' ? 'cvTo' : 'mode'
+  closeMode()
+  if (back) el(opener).focus()
+})
 
 el('every').addEventListener('click', e => {
   e.stopPropagation()
@@ -5743,6 +5973,228 @@ function renderTrace() {
 // so a refused prompt is never lost.
 let sentDraft = null
 const REFUSED = /^(Turn on at least one step first\.|Type a task first\.|Couldn't start the run)/
+// ---- Composer layout, as in the Claude desktop app: one row while the text fits on a line.
+const measure = document.createElement('canvas').getContext('2d')
+function layoutComposer() {
+  const box = el('composer').querySelector('.cx-box'), t = el('task')
+  let stack = el('cxFiles').childElementCount > 0 || t.value.includes('\n')
+  if (!stack && t.value) {
+    // Measured, not read from the textarea, so the switch can't flip back and forth.
+    const cs = getComputedStyle(box)
+    const btn = parseFloat(cs.getPropertyValue('--btn')) || 28, gap = parseFloat(cs.getPropertyValue('--gap')) || 8
+    const room = box.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 3 * (btn + gap) - 2
+    measure.font = getComputedStyle(t).font
+    stack = measure.measureText(t.value).width > room
+  }
+  box.classList.toggle('stack', stack)
+  t.style.height = 'auto'
+  t.style.height = Math.min(180, t.scrollHeight) + 'px'
+}
+
+// ---- Dictation. The mic records 16 kHz mono speech; the editor's server hands it to a
+// local Whisper model (af dictation setup), which keeps the model loaded between uses.
+// Words come in while speaking and the full recording is read again at the end.
+const dict = { on: false, busy: false, seq: 0 }
+function dictWords() {
+  const words = new Set(['Agent Flow', 'Claude Code', 'subagent', 'workflow'])
+  for (const n of flow.nodes || []) if (n.title) words.add(n.title)
+  for (const x of (S && S.sessions) || []) { const name = chatName(x); if (name) words.add(name) }
+  return [...words].join(', ').slice(0, 900)
+}
+// Header text, clipped to fit the servers' header limits even in scripts that encode long,
+// and never with half a surrogate pair (encodeURIComponent throws on one).
+function headerText(text, maxChars, maxBytes, keepEnd) {
+  const whole = t => t.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD')
+  let t = String(text || '')
+  t = whole(keepEnd ? t.slice(-maxChars) : t.slice(0, maxChars))
+  let enc = encodeURIComponent(t)
+  while (enc.length > maxBytes && t) {
+    const cut = Math.ceil(t.length / 8)
+    t = whole(keepEnd ? t.slice(cut) : t.slice(0, -cut))
+    enc = encodeURIComponent(t)
+  }
+  return enc
+}
+async function dictPost(query, body, signal) {
+  try {
+    const r = await fetch('/api/dictate?' + query, {
+      method: 'POST',
+      headers: {
+        'x-flow-token': token,
+        'content-type': 'application/octet-stream',
+        // Whisper reads at most the last 800 characters of what was already typed.
+        'x-dictate-prompt': headerText(dict.before, 800, 4000, true),
+        'x-dictate-words': headerText(dictWords(), 900, 3000, false),
+      },
+      body,
+      signal,
+    })
+    return await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }))
+  } catch (err) {
+    return { ok: false, aborted: !!err && err.name === 'AbortError', error: String((err && err.message) || err) }
+  }
+}
+function dictPCM() {
+  let n = 0
+  for (const c of dict.chunks) n += c.length
+  const out = new Int16Array(n)
+  let o = 0
+  for (const c of dict.chunks) for (let i = 0; i < c.length; i++) { const v = Math.max(-1, Math.min(1, c[i])); out[o++] = v < 0 ? v * 32768 : v * 32767 }
+  return out
+}
+function dictShow(text) {
+  const t = el('task'), b = dict.before, a = dict.after
+  const pre = b && text && !/\s$/.test(b) ? ' ' : '', post = a && text && !/^\s/.test(a) ? ' ' : ''
+  t.value = b + pre + text + post + a
+  const at = (b + pre + text).length
+  t.setSelectionRange(at, at)
+  layoutComposer()
+}
+function dictUI(state) {
+  const m = el('cxMic'), t = el('task')
+  m.classList.toggle('rec', state === 'rec')
+  m.classList.toggle('wait', state === 'wait')
+  m.setAttribute('aria-pressed', String(state === 'rec'))
+  m.title = state === 'rec' ? 'Stop dictating (Enter); Esc discards' : state === 'wait' ? 'Writing it out…' : 'Dictate'
+  m.setAttribute('aria-label', m.title)
+  t.readOnly = state !== 'idle'
+  if (!dict.placeholder) dict.placeholder = t.placeholder
+  t.placeholder = state === 'rec' ? 'Listening…' : dict.placeholder
+  if (state === 'idle') m.style.removeProperty('--lvl')
+}
+function dictRelease() {
+  clearTimeout(dict.timer)
+  cancelAnimationFrame(dict.raf)
+  if (dict.pass) dict.pass.abort()
+  dict.pass = null
+  if (dict.stream) for (const tr of dict.stream.getTracks()) tr.stop()
+  if (dict.ctx) dict.ctx.close().catch(() => {})
+  dict.stream = dict.ctx = null
+  dict.on = false
+}
+async function dictStart() {
+  if (dict.on || dict.busy) return
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return toast("This window can't use a microphone.")
+  const t = el('task'), seq = ++dict.seq
+  Object.assign(dict, { on: true, chunks: [], before: t.value.slice(0, t.selectionStart), after: t.value.slice(t.selectionEnd), lang: '', sent: 0, wait: 900, original: t.value, interims: true })
+  dictUI('rec')
+  t.focus()
+  // Load the model while the person starts talking. Without the install the server
+  // answers at once, so that is said before the microphone turns on.
+  const warm = dictPost('warm=1', null)
+  const early = dict.ready ? null : await Promise.race([warm, new Promise(r => setTimeout(r, 250))])
+  if (seq !== dict.seq) return
+  if (early && early.setup) return dictNeedsSetup(early)
+  warm.then(j => {
+    if (j && j.ok) dict.ready = true
+    if (seq === dict.seq && j && j.setup) dictNeedsSetup(j)
+  })
+  let stream
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+  } catch (err) {
+    if (seq === dict.seq) { dictRelease(); dictUI('idle'); toast(err && err.name === 'NotAllowedError' ? 'Microphone access is blocked for Agent Flow.' : "Couldn't open the microphone.") }
+    return
+  }
+  if (seq !== dict.seq || !dict.on) { for (const tr of stream.getTracks()) tr.stop(); return }
+  dict.stream = stream
+  try { dictGraph(stream, seq) } catch (err) {
+    dictRelease()
+    dictUI('idle')
+    toast("Couldn't record from the microphone: " + ((err && err.message) || err))
+  }
+}
+function dictGraph(stream, seq) {
+  const ctx = new AudioContext({ sampleRate: 16000 })
+  dict.ctx = ctx
+  // Made after awaits, so it may start suspended.
+  if (ctx.state === 'suspended') ctx.resume().catch(() => {})
+  const src = ctx.createMediaStreamSource(stream)
+  const proc = ctx.createScriptProcessor(4096, 1, 1)
+  const meter = ctx.createAnalyser()
+  meter.fftSize = 512
+  proc.onaudioprocess = e => { if (dict.on) dict.chunks.push(new Float32Array(e.inputBuffer.getChannelData(0))) }
+  src.connect(meter)
+  src.connect(proc)
+  proc.connect(ctx.destination)
+  const buf = new Float32Array(meter.fftSize), mic = el('cxMic')
+  let lvl = 0
+  const draw = () => {
+    meter.getFloatTimeDomainData(buf)
+    let sum = 0
+    for (const v of buf) sum += v * v
+    lvl = Math.max(Math.min(1, Math.sqrt(sum / buf.length) * 6), lvl * 0.85)
+    mic.style.setProperty('--lvl', lvl.toFixed(3))
+    dict.raf = requestAnimationFrame(draw)
+  }
+  if (!REDUCED) draw()
+  dict.timer = setTimeout(dictInterim, dict.wait)
+  // A dictation runs at most five minutes.
+  dict.limit = seq
+  setTimeout(() => { if (dict.on && dict.limit === seq) dictStop() }, 300_000)
+}
+function dictNeedsSetup(j) {
+  dict.ready = false
+  dictCancel()
+  toast(j.error || 'Dictation needs a one-time install (about 3 GB, runs on this computer). In a terminal: af dictation setup', 12000)
+}
+async function dictInterim() {
+  if (!dict.on || !dict.interims) return
+  const seq = dict.seq, pcm = dictPCM()
+  if (pcm.length >= 9600 && pcm.length !== dict.sent) {
+    dict.sent = pcm.length
+    dict.pass = new AbortController()
+    const j = await dictPost('final=0' + (dict.lang ? '&lang=' + dict.lang : ''), pcm.buffer, dict.pass.signal)
+    dict.pass = null
+    if (!dict.on || seq !== dict.seq) return
+    if (j.setup) return dictNeedsSetup(j)
+    if (j.ok && typeof j.text === 'string') {
+      if (!dict.lang && j.lang && j.prob >= 0.8 && pcm.length >= 48000) dict.lang = j.lang
+      dictShow(j.text)
+      // Slower machines get fewer in-between passes, and none once a pass takes long:
+      // each one reads the whole recording, and the final pass must not wait behind it.
+      dict.wait = Math.min(4000, Math.max(900, (j.ms || 0) * 1.5))
+      if ((j.ms || 0) > 2500) dict.interims = false
+    }
+  }
+  if (dict.on && seq === dict.seq) dict.timer = setTimeout(dictInterim, dict.wait)
+}
+async function dictStop() {
+  if (!dict.on) return dict.final
+  const seq = ++dict.seq
+  dictRelease()
+  const pcm = dictPCM()
+  if (pcm.length < 4800) { dictShow(''); dictUI('idle'); return true }
+  dict.busy = true
+  dictUI('wait')
+  dict.final = dictPost('final=1' + (dict.lang ? '&lang=' + dict.lang : ''), pcm.buffer)
+    .then(j => {
+      if (seq !== dict.seq) return false
+      dict.busy = false
+      dictUI('idle')
+      if (j.ok) dictShow(j.text || '')
+      else if (j.setup) dictNeedsSetup(j)
+      else toast("Couldn't write out the dictation: " + (j.error || 'no answer'))
+      el('task').focus()
+      return !!j.ok
+    })
+  return dict.final
+}
+function dictCancel() {
+  ++dict.seq
+  const t = el('task')
+  dictRelease()
+  dict.busy = false
+  dictUI('idle')
+  if (typeof dict.original === 'string') { t.value = dict.original; layoutComposer() }
+}
+// Send while dictating: finish the words first, then send them.
+async function dictThen(next) {
+  // A final pass that failed leaves the rough words in the box for a look first.
+  if ((dict.on || dict.busy) && (await dictStop()) === false) return
+  next()
+}
+
 function rememberSent() {
   const text = el('task').value
   if (text.trim()) sentDraft = { text, at: Date.now() }
@@ -5767,7 +6219,7 @@ function runFrom(id) {
   send(t.length ? { op: 'run', task, files, targets: t, from: id } : { op: 'run', task, files, from: id })
   rememberSent()
   el('task').value = ''
-  el('task').style.height = 'auto'
+  layoutComposer()
 }
 
 // --------------------------------------------------------- workflow files
@@ -5886,7 +6338,7 @@ function run() {
   const label = sess ? chatName(sess) : 'agent'
   rememberSent()
   el('task').value = ''
-  el('task').style.height = 'auto'
+  layoutComposer()
   // agy-inject: hand the prompt straight to the Antigravity conversation (the
   // server forwards it to 127.0.0.1:9334). Attachments still go through the queue.
   if (!files.length && targetId && isAgyChat(targetId)) {
@@ -5923,7 +6375,7 @@ function banner(text) {
 }
 
 let toastTimer = null, toastHideTimer = null
-function toast(text) {
+function toast(text, ms = 5000) {
   const t = el('toast')
   clearTimeout(toastTimer)
   clearTimeout(toastHideTimer)
@@ -5934,7 +6386,7 @@ function toast(text) {
     if (REDUCED) { t.style.display = 'none'; return }
     t.classList.add('hiding')
     toastHideTimer = setTimeout(() => { t.classList.remove('hiding'); t.style.display = 'none' }, 165)
-  }, 5000)
+  }, ms)
 }
 
 function seenHelp() { try { return localStorage.getItem('agent-flow-help') === '1' } catch { return true } }
@@ -6897,9 +7349,21 @@ document.addEventListener('keydown', e => {
 
 for (const b of document.querySelectorAll('[data-act]')) b.addEventListener('click', () => act(b.dataset.act))
 el('helpClose').addEventListener('click', () => showHelp(false))
-el('run').addEventListener('click', run)
-el('task').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); run() } })
-el('task').addEventListener('input', () => { const t = el('task'); t.style.height = 'auto'; t.style.height = Math.min(180, t.scrollHeight) + 'px' })
+el('run').addEventListener('click', () => dictThen(run))
+el('task').addEventListener('keydown', e => {
+  // While dictating, Enter finishes the dictation and Escape throws it away.
+  if (dict.on || dict.busy) {
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); dictStop() }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); dictCancel() }
+    return
+  }
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); run() }
+})
+el('task').addEventListener('input', layoutComposer)
+new ResizeObserver(() => layoutComposer()).observe(el('composer'))
+new MutationObserver(() => layoutComposer()).observe(el('cxFiles'), { childList: true })
+el('cxMic').addEventListener('click', () => (dict.on ? dictStop() : dictStart()))
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && dict.on && document.activeElement !== el('task')) dictCancel() })
 el('more').addEventListener('click', e => {
   const r = el('more').getBoundingClientRect()
   openMenu([

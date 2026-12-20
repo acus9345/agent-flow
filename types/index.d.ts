@@ -165,6 +165,13 @@ export type Flow = {
    */
   auto?: boolean
   /**
+   * How far auto mode goes on substantive tasks, set with the mode slider: omitted is
+   * Auto, `thorough` adds a tester per area, full reference checks and review passes,
+   * `max` adds parallel builders from a written contract, a fixer per module and more
+   * rounds. Only kept while `auto` is on.
+   */
+  depth?: 'thorough' | 'max'
+  /**
    * Whether agents carry what they did from one chat to the next: squad members
    * (`team`) and subagent steps (`subagents`). Off: each chat's agents start fresh.
    */

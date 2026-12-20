@@ -67,6 +67,8 @@ const STORE_VIEWING = 'viewing'
 const STORE_SPLIT = 'flow-split'
 /** The mode last picked (Auto or Workflow): a chat with no workflow of its own yet starts in it. */
 const STORE_AUTO = 'auto-default'
+/** The depth of the mode last picked ('thorough', 'max', or '' for Auto), for new chats; kept apart so older hosts still read STORE_AUTO. */
+const STORE_DEPTH = 'depth-default'
 const TITLE_EVERY_MS = 20_000
 const STORE_PORT = 'editor-port'
 
@@ -112,7 +114,7 @@ const CHECK_IN_MS = 1_500
 // Raise it whenever the server or the ops change: a session running newer code
 // takes the editor over from one that runs older code (only the session that
 // edits the mod reloads it; the others keep the code they started with).
-const HOST_VERSION = 27
+const HOST_VERSION = 29
 let isTakingOver = false
 let link: { port: number; token: string } | undefined
 let sessionId = ''
@@ -336,12 +338,12 @@ async function inheritFromAncestor($: $, id: string): Promise<void> {
 
 /** A chat's workflow: its own steps with the shared squads; a chat that has none starts on an empty canvas. */
 async function loadFlowOf($: $, id: string): Promise<Flow> {
-  const [own, shared, split, autoDefault] = await Promise.all(
-    [$.store.get(`flow:${id}`), $.store.get(STORE_FLOW), $.store.get(STORE_SPLIT), $.store.get(STORE_AUTO)].map(p => p.catch(() => undefined)),
+  const [own, shared, split, autoDefault, depthDefault] = await Promise.all(
+    [$.store.get(`flow:${id}`), $.store.get(STORE_FLOW), $.store.get(STORE_SPLIT), $.store.get(STORE_AUTO), $.store.get(STORE_DEPTH)].map(p => p.catch(() => undefined)),
   )
   const sh: Record<string, unknown> = isRecord(shared) ? shared : sharedPart(defaultFlow())
   // A chat with no workflow yet starts in the mode last picked, so a new chat is not left in Workflow mode with no steps.
-  let base: Record<string, unknown> = isRecord(own) ? own : { nodes: [], edges: [], ...(autoDefault === true ? { auto: true } : {}) }
+  let base: Record<string, unknown> = isRecord(own) ? own : { nodes: [], edges: [], ...(autoDefault === true ? { auto: true, depth: depthDefault } : {}) }
   // The one workflow kept before chats had their own goes to the first chat that loads it.
   if (!isRecord(own) && split !== true && Array.isArray(sh.nodes) && sh.nodes.length > 0) {
     base = sh
@@ -1387,9 +1389,6 @@ async function onProgress($: $, raw: Record<string, unknown>): Promise<void> {
 /** One message from the editor, as its server relays it. */
 async function onEditorOp($: $, raw: Record<string, unknown>, rev: number): Promise<void> {
   appliedRev = Math.max(appliedRev, rev)
-  // Auto mode needs no steps, so the "turn on a step" notice is cleared when it is switched on.
-  if (raw.op === 'auto') await $.store.set(STORE_AUTO, raw.on === true).catch(() => undefined)
-  if (raw.op === 'auto' && raw.on === true && (await read($, noticeAtom)) === NO_STEPS_NOTICE) await setNotice($, '')
   const id = typeof raw.id === 'string' ? raw.id : ''
   if (raw.op === 'ext-msg') {
     const chat = str(raw.session, 200) || viewed()
@@ -1613,7 +1612,7 @@ async function onEditorOp($: $, raw: Record<string, unknown>, rev: number): Prom
       const target = str(raw.chat, 200) || viewed()
       if (target === viewed()) remember(await editFlow($), op.op === 'move' || op.op === 'patch' ? `${op.op}:${op.id}` : '')
       let added: string | undefined
-      await saveFlow(
+      const next = await saveFlow(
         $,
         flow => {
           const applied = applyOp(flow, op)
@@ -1623,6 +1622,13 @@ async function onEditorOp($: $, raw: Record<string, unknown>, rev: number): Prom
         target,
       )
       if (added !== undefined && target === viewed()) focus = { id: added, seq: focus.seq + 1 }
+      if (op.op === 'auto' || op.op === 'mode') {
+        // New chats start at the stop last picked: taken from the flow as saved, so a refused op
+        // changes nothing and `auto` on keeps the depth it had.
+        await Promise.all([$.store.set(STORE_AUTO, next.auto === true), $.store.set(STORE_DEPTH, next.auto === true ? next.depth ?? '' : '')]).catch(() => undefined)
+        // Auto mode needs no steps, so the "turn on a step" notice is cleared when it is switched on.
+        if (next.auto === true && (await read($, noticeAtom)) === NO_STEPS_NOTICE) await setNotice($, '')
+      }
     }
   }
   void pushState($)

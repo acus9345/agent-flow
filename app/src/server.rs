@@ -17,9 +17,9 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -31,6 +31,11 @@ use serde_json::{json, Value};
 const MAX_BODY: usize = 1_000_000;
 // A file the page attaches to a run: saved under the temp folder for the run's agent to read.
 const MAX_UPLOAD: usize = 25_000_000;
+// A dictation recording (16 kHz mono PCM, about 10 minutes) for the Whisper worker, server/dictate.py.
+const MAX_DICTATE: usize = 20_000_000;
+const DICTATE_START_WAIT: Duration = Duration::from_secs(20);
+// A final pass over a five-minute recording on the CPU can take a couple of minutes.
+const DICTATE_REPLY_WAIT: Duration = Duration::from_secs(300);
 const MAX_HEAD: usize = 32_000;
 const PORT_TRIES: u16 = 20;
 const SAME_PORT_RETRIES: u32 = 15;
@@ -80,6 +85,23 @@ struct Server {
     shared: Mutex<Shared>,
     pushed: Condvar,
     last_push: Mutex<Instant>,
+    /// The dictation worker, started on the first /api/dictate call.
+    dictation: Mutex<Option<DictateWorker>>,
+}
+
+/// server/dictate.py, running: it keeps Whisper loaded and leaves when this server's
+/// process (its DICTATE_PARENT_PID) ends.
+struct DictateWorker {
+    child: Child,
+    port: u16,
+    key: String,
+}
+
+enum Forwarded {
+    /// Nothing answered, or the connection reset before any reply: the worker left just now.
+    NoConnect,
+    Failed(String),
+    Reply(u16, Vec<u8>),
 }
 
 fn now_ms() -> u64 {
@@ -191,7 +213,13 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
 }
 
 fn body_limit(target: &str) -> usize {
-    if target.starts_with("/api/upload") { MAX_UPLOAD } else { MAX_BODY }
+    if target.starts_with("/api/upload") {
+        MAX_UPLOAD
+    } else if target.starts_with("/api/dictate") {
+        MAX_DICTATE
+    } else {
+        MAX_BODY
+    }
 }
 
 /// Saves an attached file as `<ms>-<name>` in the temp folder's agent-flow-files; its path.
@@ -214,6 +242,8 @@ fn send(stream: &mut TcpStream, status: u16, body: &[u8], kind: &str) {
         403 => "Forbidden",
         404 => "Not Found",
         413 => "Payload Too Large",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
         _ => "Error",
     };
     let head = format!(
@@ -227,6 +257,129 @@ fn send(stream: &mut TcpStream, status: u16, body: &[u8], kind: &str) {
 
 fn send_json(stream: &mut TcpStream, value: &Value) {
     send(stream, 200, value.to_string().as_bytes(), "application/json; charset=utf-8");
+}
+
+fn send_status_json(stream: &mut TcpStream, status: u16, value: &Value) {
+    send(stream, status, value.to_string().as_bytes(), "application/json; charset=utf-8");
+}
+
+/// The dictation venv's python, or AGENT_FLOW_DICTATION_PYTHON (a path, or a command on PATH).
+fn dictation_python() -> PathBuf {
+    if let Some(given) = std::env::var_os("AGENT_FLOW_DICTATION_PYTHON").filter(|v| !v.is_empty()) {
+        return PathBuf::from(given);
+    }
+    let venv = home_dir().unwrap_or_default().join(".agent-flow").join("dictation").join("venv");
+    if cfg!(windows) {
+        venv.join("Scripts").join("python.exe")
+    } else {
+        venv.join("bin").join("python")
+    }
+}
+
+/// 48 hex digits from std's per-process random SipHash keys: the worker's shared secret.
+fn random_key() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    (0..3u64)
+        .map(|i| {
+            let mut h = RandomState::new().build_hasher();
+            h.write_u64(i);
+            h.write_u128(nanos);
+            h.write_u32(std::process::id());
+            format!("{:016x}", h.finish())
+        })
+        .collect()
+}
+
+/// Starts `python -u dictate.py` and waits for the `{"port": N}` line it prints once listening.
+fn start_dictation(script: &Path) -> Result<DictateWorker, String> {
+    let key = random_key();
+    let mut cmd = Command::new(dictation_python());
+    cmd.arg("-u").arg(script).env("DICTATE_KEY", &key).env("DICTATE_PARENT_PID", std::process::id().to_string()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    let mut child = cmd.spawn().map_err(|e| format!("Couldn't start the dictation worker: {e}"))?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Couldn't start the dictation worker".into());
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    // Reads the port line, then drains stdout until the worker exits.
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let mut sent = false;
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            if !sent {
+                let port = serde_json::from_str::<Value>(line.trim()).ok().and_then(|v| v.get("port")?.as_u64());
+                if let Some(port) = port.filter(|p| *p > 0 && *p < 65_536) {
+                    sent = tx.send(port as u16).is_ok();
+                }
+            }
+        }
+    });
+    match rx.recv_timeout(DICTATE_START_WAIT) {
+        Ok(port) => Ok(DictateWorker { child, port, key }),
+        Err(err) => {
+            let _ = child.kill();
+            let code = child.wait().ok().and_then(|s| s.code());
+            Err(match (err, code) {
+                (std::sync::mpsc::RecvTimeoutError::Disconnected, Some(code)) => format!("The dictation worker stopped (exit code {code})"),
+                (std::sync::mpsc::RecvTimeoutError::Disconnected, None) => "The dictation worker stopped".to_string(),
+                _ => "The dictation worker didn't start within 20 s".to_string(),
+            })
+        }
+    }
+}
+
+/// One HTTP/1.0 request to the worker; it closes the connection after its answer.
+fn dictate_forward(port: u16, key: &str, target: &str, prompt: &str, words: &str, body: &[u8]) -> Forwarded {
+    let Ok(mut s) = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_secs(3)) else {
+        return Forwarded::NoConnect;
+    };
+    let _ = s.set_read_timeout(Some(DICTATE_REPLY_WAIT));
+    let _ = s.set_write_timeout(Some(Duration::from_secs(30)));
+    let head = format!(
+        "POST {target} HTTP/1.0\r\nhost: 127.0.0.1:{port}\r\nx-dictate-key: {key}\r\nx-prompt: {prompt}\r\nx-words: {words}\r\ncontent-type: application/octet-stream\r\ncontent-length: {}\r\n\r\n",
+        body.len()
+    );
+    // A worker that is going away (killed, or leaving idle) can still accept, then reset.
+    let gone = |err: &std::io::Error| {
+        matches!(err.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::BrokenPipe)
+    };
+    if let Err(err) = s.write_all(head.as_bytes()).and_then(|_| s.write_all(body)).and_then(|_| s.flush()) {
+        if gone(&err) {
+            return Forwarded::NoConnect;
+        }
+        return Forwarded::Failed("Couldn't send the recording to the dictation worker".into());
+    }
+    let mut raw = Vec::new();
+    if let Err(err) = s.take(2_000_000).read_to_end(&mut raw) {
+        if gone(&err) && raw.is_empty() {
+            return Forwarded::NoConnect;
+        }
+        return Forwarded::Failed(if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) {
+            "The dictation worker took too long to answer".into()
+        } else {
+            format!("The dictation worker failed: {err}")
+        });
+    }
+    let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return Forwarded::Failed("The dictation worker gave no answer".into());
+    };
+    let status = std::str::from_utf8(&raw[..split])
+        .ok()
+        .and_then(|head| head.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .unwrap_or(0);
+    Forwarded::Reply(status, raw[split + 4..].to_vec())
 }
 
 fn clip_str(s: &str, max: usize) -> String {
@@ -1009,6 +1162,13 @@ impl Server {
                     Err(err) => send(&mut stream, 500, err.to_string().as_bytes(), plain),
                 }
             }
+            // Voice dictation: the recording goes to the local Whisper worker.
+            ("POST", "/api/dictate") => {
+                if !self.token_ok(header_token) {
+                    return send(&mut stream, 401, b"bad token", plain);
+                }
+                self.dictate(&mut stream, &req);
+            }
             // A session with newer agent-flow code asks this server to step aside.
             ("POST", "/api/quit") => {
                 if !self.token_ok(header_token) {
@@ -1031,6 +1191,93 @@ impl Server {
             }
             _ => send(&mut stream, 404, b"not found", plain),
         }
+    }
+
+    /// POST /api/dictate: query warm=1 | final=1|0 | lang, headers x-dictate-prompt and
+    /// x-dictate-words (URI-encoded, decoded by the worker), body PCM s16le mono 16 kHz.
+    fn dictate(&self, stream: &mut TcpStream, req: &Request) {
+        let python = dictation_python();
+        // symlink_metadata: Store Python's python.exe is an app execution alias that metadata() can't follow.
+        if python.is_absolute() && fs::symlink_metadata(&python).is_err() {
+            return send_status_json(stream, 503, &self.dictate_setup());
+        }
+        let warm = query_param(&req.query, "warm").as_deref() == Some("1");
+        let final_pass = query_param(&req.query, "final").as_deref() != Some("0");
+        let lang: String = query_param(&req.query, "lang")
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .take(12)
+            .collect();
+        let target = format!("/transcribe?warm={}&final={}&lang={lang}", u8::from(warm), u8::from(final_pass));
+        let header = |name: &str, max: usize| -> String {
+            req.headers.get(name).map(|v| v.chars().filter(|c| (' '..='~').contains(c)).take(max).collect()).unwrap_or_default()
+        };
+        let (prompt, words) = (header("x-dictate-prompt", 24_000), header("x-dictate-words", 12_000));
+        let mut reply = Forwarded::NoConnect;
+        let mut failed: Option<u16> = None;
+        for _ in 0..2 {
+            let (port, key) = match self.dictation_worker(failed) {
+                Ok(found) => found,
+                Err(err) => return send_status_json(stream, 502, &json!({ "ok": false, "error": err })),
+            };
+            reply = dictate_forward(port, &key, &target, &prompt, &words, &req.body);
+            // It left (idle) just as this came in: start another, once.
+            if !matches!(reply, Forwarded::NoConnect) {
+                break;
+            }
+            failed = Some(port);
+        }
+        match reply {
+            Forwarded::Reply(status, body) => {
+                let parsed = serde_json::from_slice::<Value>(&body).ok();
+                match (status, parsed) {
+                    (200, Some(value)) if value.is_object() => send_status_json(stream, 200, &value),
+                    // Installed only in part (no packages or no model): the same fix, so the same notice.
+                    (503, Some(value)) if value.get("setup") == Some(&Value::Bool(true)) => send_status_json(stream, 503, &self.dictate_setup()),
+                    (status, parsed) => {
+                        let error = parsed
+                            .as_ref()
+                            .and_then(|v| v.get("error"))
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| format!("The dictation worker answered {status}"));
+                        send_status_json(stream, 502, &json!({ "ok": false, "error": error }))
+                    }
+                }
+            }
+            Forwarded::Failed(error) => send_status_json(stream, 502, &json!({ "ok": false, "error": error })),
+            Forwarded::NoConnect => send_status_json(stream, 502, &json!({ "ok": false, "error": "The dictation worker isn't answering" })),
+        }
+    }
+
+    /// The page shows this as its notice when the mic is clicked before the install.
+    fn dictate_setup(&self) -> Value {
+        let cli = self.dir.parent().unwrap_or(&self.dir).join("cli").join("af.mjs");
+        let error = format!(
+            "Dictation needs a one-time install (about 3 GB, runs on this computer). In a terminal: node \"{}\" dictation setup",
+            cli.display()
+        );
+        json!({ "ok": false, "setup": true, "error": error })
+    }
+
+    /// The running worker's port and key, starting it when there is none or it has
+    /// gone. `failed` is the port that just refused a request: only that worker is
+    /// replaced, so two requests retrying at once don't replace each other's new one.
+    fn dictation_worker(&self, failed: Option<u16>) -> Result<(u16, String), String> {
+        let mut slot = self.dictation.lock().unwrap();
+        if let Some(w) = slot.as_mut() {
+            if failed != Some(w.port) && matches!(w.child.try_wait(), Ok(None)) {
+                return Ok((w.port, w.key.clone()));
+            }
+            let _ = w.child.kill();
+            let _ = w.child.wait();
+            *slot = None;
+        }
+        let w = start_dictation(&self.dir.join("dictate.py"))?;
+        let found = (w.port, w.key.clone());
+        *slot = Some(w);
+        Ok(found)
     }
 
     /// The "Patch Antigravity" setting: cli/agy-patch.mjs does the work and answers as JSON.
@@ -1587,6 +1834,7 @@ fn main() {
         shared: Mutex::new(initial_shared),
         pushed: Condvar::new(),
         last_push: Mutex::new(Instant::now()),
+        dictation: Mutex::new(None),
     });
 
     let wanted = config.get("port").and_then(Value::as_u64).filter(|p| *p > 0 && *p < 65_536).unwrap_or(4747) as u16;

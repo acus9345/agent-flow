@@ -53,6 +53,21 @@ arrange
 - Edit any existing wire in place: `wire <from> <to> [--when "..."] [--payload diff|failures|summary|verdict|"..."] [--ask-back on|off] [--max N] [--on-limit ask|continue|stop|draft-pr] [--when-agent "CTO=when blocked;Worker=..."]`.
 - Update settings: `settings [--memory-team on|off] [--memory-subagents on|off] [--tailor-handoff on|off] [--checkpoint on|off] [--every-prompt on|off] [--extra-models runner:model,...|none] [--disabled-models runner:model,...|none]`.
 
+## Mode slider
+
+`mode workflow|auto|thorough|max` sets the editor's mode slider, left to right:
+
+- **Workflow**: the main agent runs the steps as drawn.
+- **Auto**: it shapes the chart to each task, starting from one agent. The playbook below.
+- **Thorough**: Auto, plus checks from Claude Code's Ultracode: the reference as the truth with every data table checked in full, one hunter per spec area plus one for limits, a known list between rounds, and `/simplify`, `/code-review high` and `/security-review` before the end. One builder still holds the context and fixes. Small tasks stay one agent.
+- **Max**: Thorough, plus a written contract with builders in parallel, one fixer per module and a test curator, hunt rounds until two in a row find nothing, a completeness check, and `/code-review xhigh`. The strongest model at max effort. Costs the most.
+
+The run skill's "Thorough" and "Max" sections hold the full rules; the run prompt names the depth.
+
+## Dictation
+
+The mic in the editor's task box records speech and the editor's server turns it into text with a local Whisper model. `dictation setup` installs it once into `~/.agent-flow/dictation` (pass `--cpu` to skip the graphics-card libraries); `dictation status` checks it; `dictation remove` deletes it.
+
 ## Team management playbook (Auto mode)
 
 Use these rules to design a team and workflow that prevents the classic mistakes a solo agent makes (confirmation bias, unverified claims, file collisions, context rot, and blind retry loops):
@@ -74,6 +89,7 @@ More agents is not better by default. In a controlled study of 260 single- vs mu
 | --- | --- |
 | **Most tasks:** a fix, a feature or a small project one agent can finish in a session | one `main` step that writes the tests and runs the checks (template `small-change`) |
 | **A mistake would be costly and hard to show with a test** (concurrency, data loss, security, migrations) | `main` builds → `shell` checks → independent `--read-only` `Reviewer` (`--payload diff`) → `loop` back on `if FAIL` (`--max 2 --on-limit ask`) (template `feature`) |
+| **Must behave exactly like an existing program or standard** (an interpreter, parser, regex or query engine, file format) | `main` builds with a comparison harness → `main` sends 3–6 fresh hunters, each with one or more spec areas, to compare it with the reference, fixes what they find, and hunts a second round only where the first found bugs in ordinary input (template `build-and-hunt`) |
 | **Too big for one agent to hold** (separate modules that would each fill a session) | `main` assigns files and writes the joining parts → 2–4 parallel `subagent` workers → `shell` checks → independent `--read-only` `Reviewer` → `loop` back on `if FAIL` (template `parallel-feature`) |
 | **Research / analysis over many independent sources** | 2–4 parallel `--read-only` gatherers, each on its own sources → the main agent (or a lead) checks and merges them |
 | **Hard bug / unclear root cause** | 2–3 parallel `--read-only` `Investigator`s on different hypotheses (or a 2-round `discussion`) → one agent fixes it + regression test → `shell` verify → independent `Reviewer` |
@@ -185,7 +201,7 @@ A template is a whole chart (steps, wires and blocks) for a kind of task. Loadin
 templates                                   # list them, with the kind of task each fits
 template use small-change --task "Fix #42..." --start        # the whole setup for one agent
 template use parallel-feature --without plan part-a="..." part-b="..." part-c="..." --start   # part-c adds a builder wired like part-a
-template use bug-fix                        # built in: small-change, bug-fix, feature, parallel-feature, ui-change, research, release
+template use bug-fix                        # built in: small-change, bug-fix, feature, build-and-hunt, parallel-feature, ui-change, research, release
 template save "Docs pass" --use "README, docs or changelog work with a copy review"
 template set docs-pass --use "..."          # or --title "..."
 template rm docs-pass

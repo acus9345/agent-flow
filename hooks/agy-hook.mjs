@@ -404,7 +404,7 @@ async function main() {
       const runMatch = /^run\s+([\s\S]+)$/i.exec(slashArgs)
       const msg = runMatch
         ? buildRunPrompt(flow, conversationId, runMatch[1])
-        : `${antigravityRuntimeNote(conversationId)}\n\nThe user typed \`/agent-flow\`. Agent Flow is now attached to this Antigravity chat (\`${conversationId}\`) and opened at http://127.0.0.1:${cfg.port}. Briefly confirm it is connected (and mention their current workflow mode: ${flow.auto ? 'Auto' : 'Workflow'}, trigger: ${flow.everyPrompt ? 'Every prompt' : 'On send'}).`
+        : `${antigravityRuntimeNote(conversationId)}\n\nThe user typed \`/agent-flow\`. Agent Flow is now attached to this Antigravity chat (\`${conversationId}\`) and opened at http://127.0.0.1:${cfg.port}. Briefly confirm it is connected (and mention their current workflow mode: ${flow.auto ? ({ thorough: 'Thorough', max: 'Max' }[flow.depth] || 'Auto') : 'Workflow'}, trigger: ${flow.everyPrompt ? 'Every prompt' : 'On send'}).`
       injectSteps.push({ systemMessage: { systemMessage: msg } })
       hookState[conversationId] = { turnOpen: true, lastInput: userText, lastAt: now }
       writeJson(STATE_FILE, hookState)

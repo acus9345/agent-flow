@@ -382,7 +382,7 @@ function showText(flow, state) {
     .filter(v => !disabled.has(v) && !disabled.has(`${host}:${v}`))
   const extras = (Array.isArray(flow.extraModels) ? flow.extraModels : []).filter(k => !disabled.has(k) && !k.startsWith(`${host}:`))
   const extra = extras.length ? ` | cross-agent: ${extras.join(', ')}` : ''
-  const lines = [`Chat: ${chat}`, `Mode: ${flow.auto ? 'auto' : 'workflow'}`, `Models (${host}): ${[...ownList, 'inherit'].join(', ')}${extra}`]
+  const lines = [`Chat: ${chat}`, `Mode: ${flow.auto ? (flow.depth || 'auto') : 'workflow'}`, `Models (${host}): ${[...ownList, 'inherit'].join(', ')}${extra}`]
   const steps = ordered(flow)
   lines.push(steps.length ? 'Steps, in order:' : 'No steps yet.')
   for (const n of steps) {
@@ -491,7 +491,13 @@ const HELP = `agent-flow CLI. Usage: node af.mjs [--chat <chat id>] <command>
   run-agent <runner> --prompt <text> [--system <text>] [--model m] [--read-only]
                                       execute a prompt on a local agent (claude, antigravity, codex, opencode, dsh, cursor, zcode)
   arrange                             lay the steps out neatly
-  mode auto|workflow
+  mode workflow|auto|thorough|max     the mode slider: steps as drawn, or auto mode going further at each stop
+  dictation setup [--cpu] [--model <name>]
+                                      install local voice dictation for the editor's mic button: a Python venv with
+                                      faster-whisper, CUDA libraries if there is an NVIDIA GPU (not with --cpu) and the
+                                      Whisper model (large-v3-turbo, ~3 GB in all) in ~/.agent-flow/dictation
+  dictation status [--selftest]       what is installed, the model, the device and the last self-test (--selftest runs it now)
+  dictation remove                    delete ~/.agent-flow/dictation (the Python environment and the model)
 
   fields: --kind --title --task --prompt --model --effort --runner --read-only --can-edit
           --share-memory --preload-skills --skills --enabled --ask-first --rounds --command --squad <squad> --members <names or 1-based numbers>
@@ -560,6 +566,126 @@ async function main() {
     if (res.stdout) process.stdout.write(res.stdout + '\n')
     if (res.stderr) process.stderr.write(res.stderr + '\n')
     process.exit(res.ok ? 0 : res.code || 1)
+  }
+
+  // Local voice dictation for the editor's mic button: a Python venv with faster-whisper
+  // and the Whisper model in ~/.agent-flow/dictation, run by server/dictate.py.
+  if (cmd === 'dictation') {
+    const { mkdirSync, rmSync, writeFileSync } = await import('node:fs')
+    const { dictationDir, dictationPython, pathPresent } = await import('../server/dictation.mjs')
+    const dir = dictationDir()
+    const venv = join(dir, 'venv')
+    const venvPython = join(venv, process.platform === 'win32' ? join('Scripts', 'python.exe') : join('bin', 'python'))
+    const script = join(ROOT, 'server', 'dictate.py')
+    const configFile = join(dir, 'config.json')
+    const readConfig = () => { try { return JSON.parse(readFileSync(configFile, 'utf8')) } catch { return {} } }
+    const writeConfig = cfg => { mkdirSync(dir, { recursive: true }); writeFileSync(configFile, JSON.stringify(cfg, null, 2)) }
+    const run = (exe, args, env = {}) => spawnSync(exe, args, { stdio: 'inherit', windowsHide: true, env: { ...process.env, ...env } })
+    const capture = (exe, args, env = {}) => spawnSync(exe, args, { encoding: 'utf8', windowsHide: true, env: { ...process.env, ...env } })
+    const lastJson = text => {
+      for (const line of String(text || '').trim().split(/\r?\n/).reverse()) { try { return JSON.parse(line) } catch {} }
+      return null
+    }
+    // A running worker holds the environment's files open (Windows can't replace or delete
+    // them) and keeps its old model and device: stop it first. The editor starts a new one.
+    const stopWorkers = () => {
+      if (process.platform !== 'win32') return capture('pkill', ['-f', 'dictate\\.py'])
+      const ps = `Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.CommandLine -like '*dictate.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`
+      const r = capture('pwsh', ['-NoProfile', '-Command', ps])
+      if (r.error) capture('powershell', ['-NoProfile', '-Command', ps])
+    }
+    // Loads the model once and transcribes 1 s of silence; a crash on the GPU falls back to the CPU.
+    const selftest = (python, cfg) => {
+      console.log('Testing the model (it loads once; this can take a minute)...')
+      let r = capture(python, ['-u', script, '--selftest'])
+      let result = lastJson(r.stdout)
+      if (!result && cfg.device !== 'cpu') {
+        console.log('The GPU test crashed; trying the CPU.')
+        cfg.device = 'cpu'
+        writeConfig(cfg)
+        r = capture(python, ['-u', script, '--selftest'], { DICTATE_DEVICE: 'cpu' })
+        result = lastJson(r.stdout)
+      }
+      if (!result) result = { ok: false, error: (String(r.stderr || '').trim().split(/\r?\n/).pop() || `exit code ${r.status}`).slice(0, 300) }
+      if (result.ok && result.device === 'cpu') cfg.device = 'cpu'
+      cfg.selftest = { ...result, at: new Date().toISOString() }
+      writeConfig(cfg)
+      return result
+    }
+    const sub = rest[0] || 'status'
+
+    if (sub === 'setup') {
+      stopWorkers()
+      const model = typeof opt.model === 'string' && opt.model.trim() ? opt.model.trim() : 'large-v3-turbo'
+      const gpu = !opt.cpu && capture('nvidia-smi', ['-L']).status === 0
+      let base = null
+      for (const [exe, ...pre] of [['python'], ['python3'], ['py', '-3']]) {
+        const v = lastJson(capture(exe, [...pre, '-c', 'import json, sys; print(json.dumps([sys.version_info[0], sys.version_info[1], sys.executable]))']).stdout)
+        if (Array.isArray(v) && (v[0] > 3 || (v[0] === 3 && v[1] >= 9))) { base = { exe, pre, version: `${v[0]}.${v[1]}`, path: v[2] }; break }
+      }
+      const fresh = !pathPresent(venvPython)
+      if (fresh && !base) fail('dictation needs Python 3.9 or newer as python, python3 or py -3 on PATH. Install it from python.org and run this again.')
+      console.log(`Dictation setup: local Whisper (${model}) for the editor's mic button, all in ${dir}`)
+      console.log('It downloads:')
+      console.log('  faster-whisper and its libraries (pip)       ~150 MB')
+      if (gpu) console.log('  NVIDIA CUDA libraries, cuBLAS + cuDNN (pip)  ~1.3 GB')
+      console.log(`  the ${model} model${' '.repeat(Math.max(1, 28 - model.length))}${model === 'large-v3-turbo' ? '~1.6 GB' : '(size depends on the model)'}`)
+      console.log(gpu ? 'An NVIDIA GPU is here: it runs there if the CUDA libraries work on it, else on the CPU.' : `It runs on the CPU${opt.cpu ? ' (--cpu)' : ' (no NVIDIA GPU found)'}.`)
+      if (fresh) {
+        console.log(`\nCreating the Python environment with Python ${base.version} (${base.path})...`)
+        if (run(base.exe, [...base.pre, '-m', 'venv', venv]).status !== 0 || !pathPresent(venvPython)) fail(`couldn't create the Python environment in ${venv}`)
+      }
+      console.log('\nInstalling faster-whisper...')
+      if (run(venvPython, ['-m', 'pip', 'install', '--upgrade', 'pip', 'faster-whisper']).status !== 0) fail('pip could not install faster-whisper (see above)')
+      if (gpu) {
+        console.log('\nInstalling the CUDA libraries...')
+        if (run(venvPython, ['-m', 'pip', 'install', '--upgrade', 'nvidia-cublas-cu12', 'nvidia-cudnn-cu12==9.*']).status !== 0) fail('pip could not install the CUDA libraries (see above). Run again with --cpu to skip them.')
+      }
+      const cfg = { ...readConfig(), model, device: gpu ? 'auto' : 'cpu' }
+      delete cfg.selftest
+      writeConfig(cfg)
+      console.log(`\nDownloading the ${model} model...`)
+      if (run(venvPython, [script, '--download'], { DICTATE_MODEL: model }).status !== 0) fail(`couldn't download the ${model} model (see above)`)
+      const result = selftest(venvPython, cfg)
+      if (!result.ok) fail(`the self-test failed: ${result.error || 'no answer'}`)
+      console.log(`\nDictation is ready: ${model} on the ${result.device === 'cuda' ? 'GPU' : 'CPU'}${result.note ? ` (${result.note})` : ''}. The editor's mic button uses it from its next click.`)
+      return
+    }
+
+    if (sub === 'status') {
+      const cfg = readConfig()
+      const python = dictationPython()
+      console.log(`Folder:   ${dir}${existsSync(dir) ? '' : ' (not there)'}`)
+      if (!pathPresent(python)) {
+        console.log(`Python:   not installed. Run: node "${join(ROOT, 'cli', 'af.mjs')}" dictation setup`)
+        return
+      }
+      console.log(`Python:   ${python}${process.env.AGENT_FLOW_DICTATION_PYTHON ? ' (from AGENT_FLOW_DICTATION_PYTHON)' : ''}`)
+      let pkgs = []
+      try { pkgs = JSON.parse(capture(python, ['-m', 'pip', 'list', '--format=json', '--disable-pip-version-check']).stdout) } catch {}
+      const have = new Map(pkgs.map(p => [String(p.name).toLowerCase().replace(/_/g, '-'), p.version]))
+      console.log(`Packages: ${['faster-whisper', 'ctranslate2', 'numpy', 'nvidia-cublas-cu12', 'nvidia-cudnn-cu12'].map(n => `${n} ${have.get(n) || '-'}`).join(', ')}`)
+      const check = lastJson(capture(python, [script, '--check']).stdout)
+      console.log(`Model:    ${check ? `${check.model}, ${check.cached ? 'downloaded' : 'not downloaded'}` : 'unknown (the check failed)'}`)
+      console.log(`Device:   ${cfg.device === 'cpu' ? 'CPU' : 'GPU if it works, else CPU'}`)
+      const last = opt.selftest ? selftest(python, cfg) : cfg.selftest
+      if (!last) return console.log('Self-test: none yet (add --selftest to run it)')
+      const when = last.at ? ` (${last.at})` : ''
+      console.log(last.ok ? `Self-test: ok on ${last.device === 'cuda' ? 'the GPU' : 'the CPU'}${last.ms ? `, ${last.ms} ms` : ''}${when}${last.note ? `; ${last.note}` : ''}` : `Self-test: failed${when}: ${last.error || 'no answer'}`)
+      return
+    }
+
+    if (sub === 'remove') {
+      if (!existsSync(dir)) return console.log(`Nothing to remove: ${dir} isn't there.`)
+      stopWorkers()
+      try {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+      } catch (e) {
+        fail(`couldn't delete ${dir} (${e.code || e.message}). The dictation worker may be running: close the Agent Flow editor, or wait 10 minutes, and run this again.`)
+      }
+      return console.log(`Removed ${dir} (the Python environment and the model).`)
+    }
+    fail('dictation setup [--cpu] [--model <name>] | dictation status [--selftest] | dictation remove')
   }
 
   const initialStore = readStore()
@@ -1035,9 +1161,9 @@ async function main() {
       return console.log('Laid out.')
 
     case 'mode': {
-      const on = rest[0] === 'auto' ? true : rest[0] === 'workflow' ? false : fail('mode auto|workflow')
-      await sendOp({ op: 'auto', on })
-      return console.log(`Mode: ${on ? 'auto' : 'workflow'}.`)
+      const level = ['workflow', 'auto', 'thorough', 'max'].includes(rest[0]) ? rest[0] : fail('mode workflow|auto|thorough|max')
+      await sendOp({ op: 'mode', level })
+      return console.log(`Mode: ${level}.`)
     }
 
     // Release the agy-inject toolkit (gated: checks, pack, checksums, notes).

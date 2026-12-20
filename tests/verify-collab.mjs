@@ -350,6 +350,10 @@ const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = prompt
   assert.ok(first.use.startsWith('The default'))
   const md = promptsMod.runSkillText()
   assert.ok(md.includes('and from one agent') && md.includes('merely splits into parts is not a reason'))
+  const hunt = builtInTemplates().find(t => t.id === 'build-and-hunt')
+  assert.deepEqual(hunt.nodes.map(n => n.id), ['build', 'hunt'])
+  assert.ok(hunt.nodes[1].task.includes('one per area the spec names') && hunt.nodes[1].task.includes('At most 2 rounds') && hunt.nodes[1].task.includes('never by reading its source'))
+  assert.ok(md.includes('use \`build-and-hunt\`'), 'auto rules point spec-matching builds at build-and-hunt')
   console.log('PASS 17: one agent by default')
 }
 
@@ -398,12 +402,201 @@ const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = prompt
     assert.equal(JSON.stringify(chart()), before, 'a typo changes nothing')
     assert.ok(af('step', 'build', 'done', 'verify', 'running').stdout.includes('[build] done, [verify] running'))
     assert.equal(af('step', 'build').status, 1)
+
+    // The mode slider from the CLI: each stop is stored, show prints it, a typo changes nothing.
+    for (const level of ['max', 'thorough', 'auto', 'workflow']) {
+      assert.equal(af('mode', level).status, 0, level)
+      const c = chart()
+      assert.equal(c.auto === true ? (c.depth || 'auto') : 'workflow', level, `mode ${level} is stored`)
+    }
+    af('mode', 'max')
+    assert.ok(af('show').stdout.includes('Mode: max'), 'show names the depth')
+    assert.equal(af('mode', 'ultra').status, 1, 'an unknown stop is refused')
+    assert.equal(chart().depth, 'max', 'a refused stop changes nothing')
   } finally {
     server.kill()
     await new Promise(r => setTimeout(r, 300))
     try { fs.rmSync(home, { recursive: true, force: true }) } catch {}
   }
   console.log('PASS 18: one-command chart setup')
+}
+
+// 19. Mode slider: four stops, kept through normalize and reset, and named in the run prompt
+{
+  const { modeLevel, withModeLevel } = flowMod
+  const { runSkillText } = promptsMod
+  const at = (f, level) => applyOp(f, parseOp({ op: 'mode', level })).flow
+  let f = defaultFlow()
+  assert.equal(modeLevel(f), 'workflow')
+  for (const level of ['auto', 'thorough', 'max', 'workflow']) {
+    f = at(f, level)
+    assert.equal(modeLevel(f), level)
+    assert.equal(modeLevel(normalizeFlow(JSON.parse(JSON.stringify(f)))), level, `${level} survives normalize`)
+  }
+  assert.ok(!('auto' in f) && !('depth' in f), 'Workflow leaves neither field behind')
+  assert.equal(parseOp({ op: 'mode', level: 'ultra' }), undefined, 'unknown stops are refused')
+  assert.equal(normalizeFlow({ nodes: [], edges: [], depth: 'max' }).depth, undefined, 'a depth without auto is dropped')
+  assert.equal(normalizeFlow({ nodes: [], edges: [], auto: true, depth: 'huge' }).depth, undefined, 'an unknown depth is dropped')
+  const max = withModeLevel(defaultFlow(), 'max')
+  assert.equal(modeLevel(applyOp(max, parseOp({ op: 'reset' })).flow), 'max', 'reset keeps the stop')
+  assert.equal(modeLevel(applyOp(max, parseOp({ op: 'auto', on: true })).flow), 'max', 'turning auto on keeps the depth')
+  assert.equal(modeLevel(applyOp(max, parseOp({ op: 'auto', on: false })).flow), 'workflow', 'turning auto off is Workflow')
+
+  const skill = { name: 'agent-flow:agent-flow-run', path: '/x/SKILL.md' }
+  const base = { cli: 'node af.mjs', guide: 'cli/GUIDE.md' }
+  const plain = runPrompt(withModeLevel(defaultFlow(), 'auto'), 'Build X', '', '', { ...base, skill })
+  const thorough = runPrompt(withModeLevel(defaultFlow(), 'thorough'), 'Build X', '', '', { ...base, skill })
+  const deep = runPrompt(withModeLevel(defaultFlow(), 'max'), 'Build X', '', '', { ...base, skill })
+  assert.ok(plain.includes('Auto mode is ON.') && !plain.includes('"Thorough"'), 'Auto names no depth')
+  assert.ok(thorough.includes('Auto mode is ON at Thorough depth.') && thorough.includes('"Auto mode" and "Thorough" sections') && !thorough.includes('"Max"'))
+  assert.ok(deep.includes('Auto mode is ON at Max depth.') && deep.includes('"Auto mode", "Thorough" and "Max" sections'))
+  const inline = runPrompt(withModeLevel(defaultFlow(), 'max'), 'Build X', '', '', base)
+  assert.ok(inline.includes('Thorough depth:') && inline.includes('Max depth:') && inline.includes('The reference is the truth') && inline.includes('Contract first'), 'without the skill the depth rules are inline')
+  const inlineThorough = runPrompt(withModeLevel(defaultFlow(), 'thorough'), 'Build X', '', '', base)
+  assert.ok(inlineThorough.includes('Thorough depth:') && !inlineThorough.includes('Max depth:'))
+  const ep = everyPromptContext(withModeLevel({ ...defaultFlow(), everyPrompt: true }, 'thorough'), { ...base, skill })
+  assert.ok(ep.includes('at Thorough depth'), 'every-prompt context names the depth')
+  const md = runSkillText()
+  assert.ok(md.includes('## Thorough') && md.includes('## Max') && md.indexOf('## Auto mode') < md.indexOf('## Thorough') && md.indexOf('## Thorough') < md.indexOf('## Max'))
+  for (const s of ['one hunter for every area the spec names, none grouped', 'plus one for limits', 'list of causes already found', '/code-review high', 'one fixer per module', 'test curator', 'two rounds in a row find nothing new', 'Completeness check', '/code-review xhigh', 'only when the person has opted into it']) assert.ok(md.includes(s), `skill text has "${s}"`)
+  const hunt = flowMod.builtInTemplates().find(t => t.id === 'build-and-hunt')
+  assert.ok(hunt.nodes[1].task.includes('--max-old-space-size'), 'hunters cap their memory at every depth')
+  console.log('PASS 19: mode slider')
+}
+
+// 20. Dictation: /api/dictate on all three editor servers reaches the Whisper worker
+//     (DICTATE_FAKE=1, so no model), and the worker goes when its server does.
+{
+  const { spawn, spawnSync } = await import('node:child_process')
+  const net = await import('node:net')
+  const found = spawnSync('python', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8', windowsHide: true })
+  const python = found.status === 0 ? found.stdout.trim() : ''
+  if (!python) {
+    console.log('SKIP 20: dictation (no python on PATH)')
+  } else {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-flow-dictate-'))
+    const mod = path.join(home, 'mod')
+    for (const d of ['cli', 'hooks', 'server', 'guard']) fs.cpSync(path.join(ROOT, d), path.join(mod, d), { recursive: true })
+    fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(mod, 'package.json'))
+    const serverDir = path.join(mod, 'server')
+    const rustExe = path.join(ROOT, 'app', 'bin', 'agent-flow-server.exe')
+    const baseEnv = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), AGY_DISABLE_BRIDGE: '1' }
+    delete baseEnv.DICTATE_FAKE
+    delete baseEnv.AGENT_FLOW_DICTATION_PYTHON
+    const sleep = ms => new Promise(r => setTimeout(r, ms))
+    const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
+    const until = async (test, ms) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (await test()) return true; return test() }
+    const freePort = () => new Promise(resolve => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)) }) })
+    const token = 'd1c7a7e5'.repeat(4)
+    const notice = `Dictation needs a one-time install (about 3 GB, runs on this computer). In a terminal: node "${path.join(mod, 'cli', 'af.mjs')}" dictation setup`
+
+    // standalone.mjs takes its port from the environment and its token from the store
+    // (live.json says both); server.mjs and the Rust server read the host's JSON on stdin.
+    async function startServer(kind, extra) {
+      const env = { ...baseEnv, ...extra }
+      const live = path.join(serverDir, 'live.json')
+      fs.rmSync(live, { force: true })
+      if (kind === 'standalone') {
+        const port = await freePort()
+        const child = spawn(process.execPath, [path.join(serverDir, 'standalone.mjs')], { env: { ...env, AGENT_FLOW_PORT: String(port) }, stdio: 'ignore', windowsHide: true })
+        const read = () => { try { return JSON.parse(fs.readFileSync(live, 'utf8')).token } catch { return '' } }
+        assert.ok(await until(read, 15_000), 'standalone wrote live.json')
+        return { child, port, token: read() }
+      }
+      const [cmd, args] = kind === 'rust' ? [rustExe, []] : [process.execPath, [path.join(serverDir, 'server.mjs')]]
+      const child = spawn(cmd, args, { env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+      child.stdin.end(JSON.stringify({ token, port: await freePort(), version: 0, dir: serverDir, host: null }))
+      const port = await new Promise((resolve, reject) => {
+        let buf = ''
+        const timer = setTimeout(() => reject(new Error(`${kind} server did not start`)), 15_000)
+        child.stdout.on('data', chunk => {
+          buf += chunk
+          const line = buf.split('\n').find(l => l.includes('"listening"'))
+          if (line) { clearTimeout(timer); resolve(JSON.parse(line).port) }
+        })
+      })
+      return { child, port, token }
+    }
+    async function stop(server) {
+      server.child.kill()
+      await until(() => server.child.exitCode !== null || server.child.signalCode !== null, 5_000)
+    }
+    const dictate = async (srv, query, body = Buffer.alloc(0), headers = {}) => {
+      const res = await fetch(`http://127.0.0.1:${srv.port}/api/dictate?${query}`, { method: 'POST', headers: { 'x-flow-token': srv.token, ...headers }, body })
+      const text = await res.text()
+      let json = null
+      try { json = JSON.parse(text) } catch {}
+      return { status: res.status, json, text }
+    }
+    const pcm = seconds => Buffer.alloc(Math.round(seconds * 16000) * 2)
+
+    const kinds = ['standalone', 'node', ...(process.platform === 'win32' && fs.existsSync(rustExe) ? ['rust'] : [])]
+    try {
+      for (const kind of kinds) {
+        const srv = await startServer(kind, { DICTATE_FAKE: '1', AGENT_FLOW_DICTATION_PYTHON: python })
+        let pid = 0
+        try {
+          const noToken = await fetch(`http://127.0.0.1:${srv.port}/api/dictate?final=1`, { method: 'POST', body: pcm(1) })
+          assert.equal(noToken.status, 401, `${kind}: no token is refused`)
+          const warm = await dictate(srv, 'warm=1')
+          assert.equal(warm.status, 200, `${kind}: warm ${warm.text}`)
+          assert.ok(warm.json.ok === true && ['loading', 'ready'].includes(warm.json.state), `${kind}: warm ${warm.text}`)
+          pid = warm.json.pid
+          const prompt = 'Fix the café bug in 世界, then '.repeat(80)
+          const words = ['Agent Flow', 'faster-whisper', 'Grok Bot', 'naïve'].join(',')
+          const final = await dictate(srv, 'final=1&lang=en', pcm(1), { 'x-dictate-prompt': encodeURIComponent(prompt), 'x-dictate-words': encodeURIComponent(words) })
+          assert.equal(final.status, 200, `${kind}: final ${final.text}`)
+          assert.equal(final.json.text, 'fake 1.0s final', kind)
+          assert.ok(final.json.ok === true && final.json.device === 'fake' && final.json.lang === 'en' && typeof final.json.ms === 'number', `${kind}: ${final.text}`)
+          assert.equal(final.json.pid, pid, `${kind}: one worker, kept between calls`)
+          assert.equal(final.json.prompt, prompt.slice(-2000), `${kind}: the prompt arrives decoded, its last 2000 chars`)
+          assert.equal(final.json.words, words, `${kind}: the words arrive decoded`)
+          const interim = await dictate(srv, 'final=0', pcm(0.5))
+          assert.equal(interim.json.text, 'fake 0.5s interim', `${kind}: ${interim.text}`)
+          // An interim and a final in flight at once both get their own answer.
+          const both = await Promise.all([dictate(srv, 'final=0', pcm(2.3)), dictate(srv, 'final=1', pcm(2.5)), dictate(srv, 'final=0', pcm(0.7))])
+          assert.deepEqual(both.map(r => r.json && r.json.text), ['fake 2.3s interim', 'fake 2.5s final', 'fake 0.7s interim'], kind)
+          // A worker that died is started again on the next call.
+          process.kill(pid)
+          assert.ok(await until(() => !alive(pid), 5_000), `${kind}: worker killed`)
+          const again = await dictate(srv, 'final=1', pcm(1.5))
+          assert.equal(again.json && again.json.text, 'fake 1.5s final', `${kind}: respawned ${again.text}`)
+          assert.ok(again.json.pid !== pid && alive(again.json.pid), `${kind}: a new worker`)
+          pid = again.json.pid
+        } finally {
+          await stop(srv)
+        }
+        assert.ok(await until(() => !alive(pid), 5_000), `${kind}: the worker leaves with its server (stdin EOF)`)
+
+        // Not installed: the page's notice names the command, at once (it waits 250 ms for it).
+        const missing = await startServer(kind, { DICTATE_FAKE: '1', AGENT_FLOW_DICTATION_PYTHON: path.join(home, 'no-venv', 'python.exe') })
+        try {
+          for (const query of ['warm=1', 'final=1']) {
+            const t0 = Date.now()
+            const r = await dictate(missing, query, query === 'warm=1' ? Buffer.alloc(0) : pcm(1))
+            assert.equal(r.status, 503, `${kind}: no python ${r.text}`)
+            assert.deepEqual(r.json, { ok: false, setup: true, error: notice }, kind)
+            assert.ok(Date.now() - t0 < 250, `${kind}: the setup answer took ${Date.now() - t0} ms`)
+          }
+        } finally {
+          await stop(missing)
+        }
+
+        // A real worker without faster-whisper or the model (none in this HOME) asks for setup too.
+        const unset = await startServer(kind, { AGENT_FLOW_DICTATION_PYTHON: python })
+        try {
+          const r = await dictate(unset, 'final=1', pcm(1))
+          assert.equal(r.status, 503, `${kind}: not set up ${r.text}`)
+          assert.deepEqual(r.json, { ok: false, setup: true, error: notice }, kind)
+        } finally {
+          await stop(unset)
+        }
+      }
+    } finally {
+      try { fs.rmSync(home, { recursive: true, force: true }) } catch {}
+    }
+    console.log(`PASS 20: dictation route on ${kinds.join(', ')} servers (fake worker, respawn, setup, exit with server)`)
+  }
 }
 
 console.log('\nALL COLLABORATION TESTS PASSED')

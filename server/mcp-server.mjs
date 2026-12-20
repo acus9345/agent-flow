@@ -373,7 +373,7 @@ function summarizeFlow(flow, chat) {
     .filter(v => !disabled.has(v) && !disabled.has(`${host}:${v}`))
   const extras = (Array.isArray(flow.extraModels) ? flow.extraModels : []).filter(k => !disabled.has(k) && !k.startsWith(`${host}:`))
   const extra = extras.length ? ` | cross-agent: ${extras.join(', ')}` : ''
-  const lines = [`Chat: ${chat}`, `Mode: ${flow.auto ? 'auto' : 'workflow'}`, `Models (${host}): ${[...ownList, 'inherit'].join(', ')}${extra}`]
+  const lines = [`Chat: ${chat}`, `Mode: ${flow.auto ? (flow.depth || 'auto') : 'workflow'}`, `Models (${host}): ${[...ownList, 'inherit'].join(', ')}${extra}`]
   const steps = ordered(flow)
   lines.push(steps.length ? 'Steps:' : 'No steps yet.')
   for (const n of steps) {
@@ -428,6 +428,7 @@ function summarizeFlow(flow, chat) {
     lines.push('- Create/update squads and tailor every member/subagent prompt, model (any model listed in Models above), effort, runner, tools, and skills to this task.')
     lines.push('- Use conditional ("if") next wires, bounded retry loop wires, ask (advisor) wires, report wires, and block merge/ungroup/join/leave/save to organize phases; run arrange after reshaping.')
     lines.push('- Report live step progress with flow_step. Full playbook & ToS rules: cli/GUIDE.md.')
+    if (flow.depth) lines.push(`- Depth: ${flow.depth === 'max' ? 'Max. Follow the "Thorough" and "Max" sections' : 'Thorough. Follow the "Thorough" section'} of skills/agent-flow-run/SKILL.md too, which win where they differ.`)
   }
   return lines.join('\n')
 }
@@ -508,7 +509,7 @@ const TOOLS = [
         op: {
           type: 'object',
           description:
-            'Agent Flow operation object, e.g. { op: "patch", id: "review", set: { prompt: "...", runner: "codex" } }, { op: "add", kind: "subagent", x: 300, y: 0 }, { op: "squad-agent", action: "patch", squad: "core-team", index: 2, set: { role: "...", runner: "codex" } }, { op: "link", from: "a", to: "b", kind: "next" }, { op: "arrange" }, { op: "auto", on: true }, { op: "template", action: "apply", id: "bug-fix" } (load a whole-workflow template; action "save" with title and use saves the chart as one).',
+            'Agent Flow operation object, e.g. { op: "patch", id: "review", set: { prompt: "...", runner: "codex" } }, { op: "add", kind: "subagent", x: 300, y: 0 }, { op: "squad-agent", action: "patch", squad: "core-team", index: 2, set: { role: "...", runner: "codex" } }, { op: "link", from: "a", to: "b", kind: "next" }, { op: "arrange" }, { op: "mode", level: "thorough" } (the mode slider: workflow, auto, thorough or max), { op: "template", action: "apply", id: "bug-fix" } (load a whole-workflow template; action "save" with title and use saves the chart as one).',
         },
         chat: { type: 'string', description: 'Optional chat id; defaults to the active viewed chat.' },
       },

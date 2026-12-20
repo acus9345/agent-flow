@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os'
 import { timingSafeEqual } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { handleDictate } from './dictation.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const MAX_BODY = 1_000_000
@@ -174,6 +175,12 @@ async function handle(req, res, port) {
       }
     })
     return
+  }
+
+  // Voice dictation: the recording goes to the local Whisper worker (dictation.mjs).
+  if (req.method === 'POST' && url.pathname === '/api/dictate') {
+    if (!tokenOk(req.headers['x-flow-token'])) return send(res, 401, 'bad token')
+    return handleDictate(req, res, url)
   }
 
   // A session with newer agent-flow code asks this server to step aside.

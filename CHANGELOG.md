@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [0.1.29] - 2026-12-21
+
+- Dictation: a microphone button beside Send. Words appear while you speak, and when you stop (click the mic again or press Enter) the whole recording is read again for the final text; Esc throws it away. It runs on your computer with Whisper large-v3-turbo, on the graphics card when it can, with the words already in the box and the chart's step names as hints. Run `af dictation setup` once (about 3 GB with the graphics-card libraries, 1.7 GB without). The model unloads after 10 minutes unused.
+- The task box looks like the Claude desktop app's: one row while the text fits on a line, with add, mic and send as round buttons; longer text or attached files put the text on top and the buttons under it.
+- Sliding the mode up to Max shows "Uses your usage limits faster" where the title was for about a second and a half, then the title comes back. The box no longer grows.
+- The Mode menu is now a slider with four stops: **Workflow** (steps as drawn), **Auto**, **Thorough** and **Max**. Thorough adds what made Claude Code's Ultracode score higher in our benchmark: the reference treated as the truth with every data table checked in full, one tester for each area of the spec plus one for limits, a list of what earlier rounds found, and `/simplify`, `/code-review high` and `/security-review` before the end, while one builder still does the fixing. Max adds a written design with builders in parallel, a fixer for each module and a test curator, test rounds until two in a row find nothing, a coverage check, and the strongest model at max effort. It costs the most. The CLI's `mode` command takes `workflow`, `auto`, `thorough` or `max`.
+- Testers now run one process at a time with a memory cap. Several running at once could use up the computer's memory.
+- `hard-tests` now says to check data tables (character properties, emoji sequences, keyword and error-message lists) against the reference in full rather than by sample, and to give the deepest nesting and the largest inputs their own cases.
+- New template `build-and-hunt`, for building something that must behave exactly like an existing program or standard (an interpreter, parser, regex or query engine, file format). One agent builds it; then 3 to 6 fresh hunter agents, each with one or more areas of the spec, compare it with the reference, and the builder fixes what they report. A second round runs only for areas where the first found bugs in ordinary input. Hunters use a mid-tier model when the reference can be run, since the reference judges every case. Auto mode picks it for that kind of work; Thorough and Max hunt with more agents and rounds.
+- Agents now use the reference program as a black box: they run it and compare the output, and copy none of its code, internal names or regexes into the project, comments included. In our semver benchmark a Max run passed every case but scored 0 because names from the real library ended up in its source. Testers also skip hostile objects such as proxies and throwing getters unless the spec names them.
+- `hard-tests` now has comparisons include error types and messages, and allows a well-known library that does the same job as the reference, installed outside the project.
+- The editor's sidebar can be resized by dragging its right edge, like the Messages panel. The width is kept for next time; drag it to the left edge to hide the sidebar, double-click the edge for the default width, or focus it and use the arrow keys.
+
 ## [0.1.28] - 2026-12-16
 
 - New skill `hard-tests`, for code whose bugs hide from example tests: concurrency, recovery, parsers, query engines and anything that must match an existing program. It has agents compare against a reference or a simple model, run hundreds of seeds, and check that the system recovers by itself after a fault. Auto mode loads it only for that kind of work.
