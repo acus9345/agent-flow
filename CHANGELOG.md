@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.31] - 2026-12-21
+
 - Auto mode now weighs models by how fast they use your plan's limits, not by API price. On a Claude plan, Opus uses only about 1.5 times what Sonnet does, so it gets the core work, Haiku gets mechanical steps, and Fable only the one step that needs it. When the session runs on Fable, subagents get Opus instead of inheriting Fable. In Antigravity, Neon gets the core work, Hydrogen side steps and Carbon only the step that needs it. Thorough's hunters now use Opus instead of Fable on a Claude plan. The numbers are unofficial community measurements: `docs/plan-usage.md` lists them with their sources and caveats.
 - Fixed: running `tests/verify-collab.mjs` opened a Google sign-in tab for Antigravity. Its test servers asked agy for its models from a temporary home folder where agy isn't signed in. They no longer run agy, and the suite takes about 17 seconds instead of 2 minutes.
 - The editor has a light theme. Settings → General → Theme picks Dark, Light or System; Dark stays the default. System follows your computer's setting (or the Claude app's when the editor is open in it) and switches when that changes. The light colors keep the contrast the dark ones have, so text, borders and wires are as easy to read in both. Dark is unchanged. Browsers too old for CSS `light-dark()` (Safari before 17.5) keep the dark theme.
