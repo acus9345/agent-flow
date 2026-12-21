@@ -138,6 +138,10 @@
     background-size: 10px 10px;
     background-repeat: no-repeat;
   }
+  /* The chevron is an image, which light-dark() can't switch: a darker one on the light theme.
+     :where() keeps these as weak as the rule above, so selects that drop the chevron still do. */
+  :where(:root[data-theme="light"]) select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10' fill='none'%3E%3Cpath d='M2.2 3.6L5 6.4L7.8 3.6' stroke='%236d6c69' stroke-width='1.35' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+  @media (prefers-color-scheme: light) { :where(:root:not([data-theme])) select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10' fill='none'%3E%3Cpath d='M2.2 3.6L5 6.4L7.8 3.6' stroke='%236d6c69' stroke-width='1.35' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); } }
   select option { background: light-dark(#e9e8e4, #262626); color: var(--text); }
 
   .switch {
@@ -1576,8 +1580,8 @@
   .mslide input[type=range]:active { cursor: grabbing; }
   .mslide input[type=range]::-webkit-slider-runnable-track { height: var(--track); background: transparent; }
   .mslide input[type=range]::-moz-range-track { height: var(--track); background: transparent; }
-  .mslide input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: var(--thumb); height: var(--thumb); margin-top: calc((var(--track) - var(--thumb)) / 2); border: 0; border-radius: 50%; background: #fff; transition: transform var(--dur-fast) var(--ease-out); }
-  .mslide input[type=range]::-moz-range-thumb { width: var(--thumb); height: var(--thumb); border: 0; border-radius: 50%; background: #fff; transition: transform var(--dur-fast) var(--ease-out); }
+  .mslide input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: var(--thumb); height: var(--thumb); margin-top: calc((var(--track) - var(--thumb)) / 2); border: 0; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1px light-dark(rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0)), 0 1px 3px light-dark(rgba(0, 0, 0, 0.28), rgba(0, 0, 0, 0)); transition: transform var(--dur-fast) var(--ease-out); }
+  .mslide input[type=range]::-moz-range-thumb { width: var(--thumb); height: var(--thumb); border: 0; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1px light-dark(rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0)), 0 1px 3px light-dark(rgba(0, 0, 0, 0.28), rgba(0, 0, 0, 0)); transition: transform var(--dur-fast) var(--ease-out); }
   /* Held: the thumb grows a little, as in the reference. */
   .mslide input[type=range]:active::-webkit-slider-thumb { transform: scale(1.12); }
   .mslide input[type=range]:active::-moz-range-thumb { transform: scale(1.12); }
@@ -1747,12 +1751,44 @@ const LIGHT_TWIN = {
   '#e2b04a': '#7f5c00', '#7aa7d8': '#3a6592', '#8ab4f8': '#3c62a0', '#9a9aa0': '#5e5d59', '#a6a6a6': '#555450',
   '#8a8a8f': '#6b6a67', '#a3a3a8': '#575652', '#2a2a2a': '#e3e2df', '#3d3d3d': '#c7c6c2', '#e6e6e8': '#282725',
 }
+const HAS_LIGHT_DARK = CSS.supports('color', 'light-dark(#000, #fff)')
+/** light-dark(<light>, <dark>), or just <dark> where the browser can't do light-dark() (it stays dark there). */
+const lightDark = (light, dark) => HAS_LIGHT_DARK ? `light-dark(${light}, ${dark})` : dark
 /** A dark-theme color as light-dark(<its light twin>, <it>); a color with no twin stays as it is. */
 const themed = c => {
   const twin = typeof c === 'string' && LIGHT_TWIN[c.replace(/\s+/g, '').toLowerCase()]
-  return twin && CSS.supports('color', 'light-dark(#000, #fff)') ? `light-dark(${twin}, ${c})` : c
+  return twin ? lightDark(twin, c) : c
 }
 const LOOP = themed('#dfaf52'), WIRE = themed('#706e69'), ADVISE = themed('#7ba6ea'), REPORT = themed('#8db374')
+const themeNow = () => document.documentElement.dataset.theme || 'system'
+/** Shows the current theme in Settings' Theme picker, if it is open. */
+function syncThemePicker() {
+  const seg = el('themeSeg')
+  if (!seg) return
+  for (const x of seg.querySelectorAll('button')) {
+    const on = x.dataset.theme === themeNow()
+    x.classList.toggle('on', on)
+    x.setAttribute('aria-checked', String(on))
+    x.tabIndex = on ? 0 : -1
+  }
+}
+// The theme can change under a running page: in Settings, in another editor window, or in the OS
+// while on System. Looping animations (a running step's pulse) keep the colors they started with,
+// so restart them (switching the animation off and on; cancel() and play() keep the old colors),
+// and keep an open picker in step.
+function onThemeChange() {
+  const looping = new Map()
+  for (const a of document.getAnimations()) {
+    const t = a.effect && a.effect.target
+    if (a.animationName && t && !a.effect.pseudoElement && a.effect.getComputedTiming().iterations === Infinity && !looping.has(t)) looping.set(t, t.style.animationName)
+  }
+  for (const t of looping.keys()) t.style.animationName = 'none'
+  if (looping.size) void document.body.offsetWidth
+  for (const [t, was] of looping) t.style.animationName = was
+  syncThemePicker()
+}
+new MutationObserver(onThemeChange).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (themeNow() === 'system') onThemeChange() })
 // When an agent may ask an advisor.
 const ADVISE_WHENS = [
   { when: '', label: 'Whenever they need to (related to their job)' },
@@ -2536,7 +2572,8 @@ function renderWires(force = false) {
     g.appendChild(svgEl('path', { class: 'under' + off, d: c.d }))
     const st = (S && S.run && S.run.statuses) || {}
     const flowing = st[w.to] === 'running' && st[w.from] && st[w.from] !== 'running' ? ' flowing' : ''
-    const line = svgEl('path', { class: `wire ${w.kind}${off}${flowing}`, d: c.d, stroke: color })
+    const line = svgEl('path', { class: `wire ${w.kind}${off}${flowing}`, d: c.d })
+    line.style.stroke = color // as CSS: the stroke attribute may not take light-dark() in every browser
     g.appendChild(line)
     const hit = svgEl('path', { class: 'hit', d: c.d })
     hit.addEventListener('pointerdown', e => { e.stopPropagation(); openPop(w, e.clientX, e.clientY) })
@@ -2574,7 +2611,11 @@ function renderWires(force = false) {
     pill.style.left = spot.x + 'px'
     pill.style.top = spot.y + 'px'
     // A label moved off its wire keeps a faint line back to the wire's middle.
-    if (spot.off) wires.appendChild(svgEl('line', { class: 'tether' + off, x1: c.mid.x, y1: c.mid.y, x2: spot.x, y2: spot.y, stroke: color }))
+    if (spot.off) {
+      const tether = svgEl('line', { class: 'tether' + off, x1: c.mid.x, y1: c.mid.y, x2: spot.x, y2: spot.y })
+      tether.style.stroke = color
+      wires.appendChild(tether)
+    }
     pill.title = w.kind === 'loop' ? 'Edit this loop' : isAdvise ? 'Set when they may ask' : isReport ? 'Set when and what to report' : 'Set when this wire is taken'
     if (isVert) pill.classList.add('ask')
     pill.addEventListener('pointerdown', e => { e.stopPropagation(); const r = pill.getBoundingClientRect(); openPop(w, r.left + r.width / 2, r.bottom) })
@@ -3956,13 +3997,15 @@ function agentLabel(type, fallback) {
   if (n) return n.title
   return fallback || type || 'Agent'
 }
-// A steady color per name: a muted background and a light letter of the same hue.
+// A steady color per name: a muted background and a contrasting letter of the same hue
+// (dark theme: dark tint, light letter; light theme: light tint, dark letter; 4.8:1 or more for every hue).
 function avatarHtml(name, who) {
   if (who === 'claude') return '<span class="av cv-av cv-claude">C</span>'
   if (who === 'you') return '<span class="av cv-av cv-you">You</span>'
   let h = 0
   for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) % 360
-  return '<span class="av cv-av" style="background:hsl(' + h + ' 22% 20%);color:hsl(' + h + ' 55% 78%)">' + escHtml(initials(name)) + '</span>'
+  const bg = lightDark(`hsl(${h} 30% 88%)`, `hsl(${h} 22% 20%)`), fg = lightDark(`hsl(${h} 45% 28%)`, `hsl(${h} 55% 78%)`)
+  return '<span class="av cv-av" style="background:' + bg + ';color:' + fg + '">' + escHtml(initials(name)) + '</span>'
 }
 // The line over a message: its sender's avatar and name, and whom it is to.
 function whoHtml(from, to, kind) {
@@ -5047,9 +5090,7 @@ function renderSettingsBody(keepScroll) {
         for (const x of wrap.querySelectorAll('#wireSeg button')) x.classList.toggle('on', x.dataset.ws === wireStyle)
       })
     }
-    const themeNow = () => document.documentElement.dataset.theme || 'system'
     const themeBtns = () => wrap.querySelectorAll('#themeSeg button')
-    const showTheme = () => { for (const x of themeBtns()) { const on = x.dataset.theme === themeNow(); x.classList.toggle('on', on); x.setAttribute('aria-checked', String(on)); x.tabIndex = on ? 0 : -1 } }
     for (const b of themeBtns()) {
       b.setAttribute('role', 'radio')
       b.addEventListener('click', () => {
@@ -5057,7 +5098,7 @@ function renderSettingsBody(keepScroll) {
         if (t === 'system') delete document.documentElement.dataset.theme
         else document.documentElement.dataset.theme = t
         try { if (t === 'dark') localStorage.removeItem('af-theme'); else localStorage.setItem('af-theme', t) } catch {}
-        showTheme()
+        syncThemePicker()
       })
     }
     // Arrow keys move the choice, as in any radio group.
@@ -5070,9 +5111,9 @@ function renderSettingsBody(keepScroll) {
       next.click()
       next.focus()
     })
-    showTheme()
+    syncThemePicker()
     // Without light-dark() the page stays dark, so the picker would do nothing.
-    if (!CSS.supports('color', 'light-dark(#000, #fff)')) el('themeSeg').closest('.set-group').remove()
+    if (!HAS_LIGHT_DARK) el('themeSeg').closest('.set-group').remove()
     el('setHelp').addEventListener('click', () => { closeSettings(); act('help') })
     body.scrollTop = prevScroll
     return
