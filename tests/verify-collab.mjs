@@ -8,6 +8,22 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.dirname(HERE)
 
+// The servers these tests start get a home folder of their own, where agy is not signed in: asking it
+// for its models there opens a Google sign-in in the browser. A saved model list means nothing asks,
+// and a stand-in agy first on PATH means nothing can reach the real one.
+function isolatedEnv(home) {
+  fs.mkdirSync(path.join(home, '.agent-flow'), { recursive: true })
+  fs.writeFileSync(path.join(home, '.agent-flow', 'models-cache.json'), JSON.stringify([{ runner: 'claude', value: 'opus', label: 'Opus' }]))
+  const bin = path.join(home, 'no-agy')
+  fs.mkdirSync(bin)
+  if (process.platform === 'win32') fs.writeFileSync(path.join(bin, 'agy.cmd'), '@exit /b 1\r\n')
+  else fs.writeFileSync(path.join(bin, 'agy'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+  const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude') }
+  const pathKey = Object.keys(env).find(k => k.toUpperCase() === 'PATH') || 'PATH'
+  env[pathKey] = bin + path.delimiter + (env[pathKey] || '')
+  return env
+}
+
 const flowMod = await import(pathToFileURL(path.join(ROOT, 'hooks', 'flow.ts')).href)
 const promptsMod = await import(pathToFileURL(path.join(ROOT, 'hooks', 'prompts.ts')).href)
 
@@ -370,7 +386,7 @@ const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = prompt
   fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(mod, 'package.json'))
   fs.rmSync(path.join(mod, 'server', 'live.json'), { force: true })
   const port = 20000 + (process.pid % 20000)
-  const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), AGENT_FLOW_PORT: String(port), AGY_DISABLE_BRIDGE: '1' }
+  const env = { ...isolatedEnv(home), AGENT_FLOW_PORT: String(port), AGY_DISABLE_BRIDGE: '1' }
   const server = spawn(process.execPath, [path.join(mod, 'server', 'standalone.mjs')], { env, stdio: 'ignore', windowsHide: true })
   try {
     for (let i = 0; i < 150; i += 1) {
@@ -417,6 +433,7 @@ const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = prompt
     assert.ok(af('show').stdout.includes('Mode: max'), 'show names the depth')
     assert.equal(af('mode', 'ultra').status, 1, 'an unknown stop is refused')
     assert.equal(chart().depth, 'max', 'a refused stop changes nothing')
+    assert.ok(!fs.existsSync(path.join(home, '.gemini')), 'agy never ran in the test home')
   } finally {
     server.kill()
     await new Promise(r => setTimeout(r, 300))
@@ -484,7 +501,7 @@ const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = prompt
     fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(mod, 'package.json'))
     const serverDir = path.join(mod, 'server')
     const rustExe = path.join(ROOT, 'app', 'bin', 'agent-flow-server.exe')
-    const baseEnv = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), AGY_DISABLE_BRIDGE: '1' }
+    const baseEnv = { ...isolatedEnv(home), AGY_DISABLE_BRIDGE: '1' }
     delete baseEnv.DICTATE_FAKE
     delete baseEnv.AGENT_FLOW_DICTATION_PYTHON
     const sleep = ms => new Promise(r => setTimeout(r, ms))
