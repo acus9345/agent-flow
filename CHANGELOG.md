@@ -2,8 +2,12 @@
 
 ## [Unreleased]
 
+## [0.1.30] - 2026-12-21
+
 - Fixed: when the shared editor server went away, each open session could start its own, so the editor showed one chat and the others sat on servers nobody looked at. Sessions now agree on which one starts it, and a session whose server is not the one in use shuts it and joins the other. A session with this fix also takes the editor over from one without it.
 - New check `tests/verify-hosts.mjs` (run with Bun): several sessions at once against real servers, through a lost server, a taken port, an older server and a store that will not lock.
+- Dictating now looks like the Claude desktop app: the text goes on top, with words that have settled (whole sentences two passes agree on) in normal text and the words still changing in muted italics, and the bottom row shows a waveform of the last few seconds with a stop button beside Send. Before, a style meant for another part of the editor pushed the mic button into the Send button while recording. Send is now a rounded square, like Claude's.
+- Agents now also check for names they remember from the reference program, not only ones they read: before the final review they search the project for the internal names they know from its source and rename them. In our semver benchmark a Max run passed every case but scored 0 because a fixer wrote one such name from memory.
 
 ## [0.1.29] - 2026-12-21
 
