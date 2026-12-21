@@ -374,6 +374,9 @@ const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = prompt
   // and fixes checked by rerunning the hunters' saved scripts before any second round.
   assert.ok(hunt.nodes[1].task.includes('think in code') && hunt.nodes[1].task.includes('about 1,000 cases each') && hunt.nodes[1].task.includes('saves its comparison script') && hunt.nodes[1].task.includes('rerun every hunter\'s saved script yourself'), 'hunters think in code and save their scripts')
   assert.ok(md.includes('reruns the hunters\' saved scripts itself'), 'auto rules check fixes with the saved scripts')
+  // Models are weighed by plan usage, not API price (docs/plan-usage.md).
+  for (const s of ['Weigh models by plan usage, not API price', 'docs/plan-usage.md', 'give subagents `opus` rather than `inherit`', 'Hydrogen 1, Neon about 2 and Carbon about 4 to 8', 'separate, small quota']) assert.ok(md.includes(s), `auto rules weigh plan usage: "${s}"`)
+  assert.ok(fs.existsSync(path.join(ROOT, 'docs', 'plan-usage.md')), 'the weights are documented')
   console.log('PASS 17: one agent by default')
 }
 
@@ -479,7 +482,7 @@ const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = prompt
   assert.ok(ep.includes('at Thorough depth'), 'every-prompt context names the depth')
   const md = runSkillText()
   assert.ok(md.includes('## Thorough') && md.includes('## Max') && md.indexOf('## Auto mode') < md.indexOf('## Thorough') && md.indexOf('## Thorough') < md.indexOf('## Max'))
-  for (const s of ['one hunter for every area the spec names, none grouped', 'plus one for limits', 'list of causes already found', '/code-review high', 'one fixer per module', 'test curator', 'two rounds in a row find nothing new', 'Completeness check', '/code-review xhigh', 'only when the person has opted into it']) assert.ok(md.includes(s), `skill text has "${s}"`)
+  for (const s of ['one hunter for every area the spec names, none grouped', 'plus one for limits', 'list of causes already found', '/code-review high', 'one fixer per module', 'test curator', 'two rounds in a row find nothing new', 'Completeness check', '/code-review xhigh', 'only when the person has opted into it', 'hunters use Opus rather than Fable']) assert.ok(md.includes(s), `skill text has "${s}"`)
   const hunt = flowMod.builtInTemplates().find(t => t.id === 'build-and-hunt')
   assert.ok(hunt.nodes[1].task.includes('--max-old-space-size'), 'hunters cap their memory at every depth')
   console.log('PASS 19: mode slider')
