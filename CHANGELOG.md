@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- The editor has a light theme. Settings → General → Theme picks Dark, Light or System; Dark stays the default. System follows your computer's setting (or the Claude app's when the editor is open in it) and switches when that changes. The light colors keep the contrast the dark ones have, so text, borders and wires are as easy to read in both. Dark is unchanged. Browsers too old for CSS `light-dark()` (Safari before 17.5) keep the dark theme.
+
 ## [0.1.30] - 2026-12-21
 
 - Fixed: when the shared editor server went away, each open session could start its own, so the editor showed one chat and the others sat on servers nobody looked at. Sessions now agree on which one starts it, and a session whose server is not the one in use shuts it and joins the other. A session with this fix also takes the editor over from one without it.
