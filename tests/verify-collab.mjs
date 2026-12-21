@@ -354,6 +354,10 @@ const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = prompt
   assert.deepEqual(hunt.nodes.map(n => n.id), ['build', 'hunt'])
   assert.ok(hunt.nodes[1].task.includes('one per area the spec names') && hunt.nodes[1].task.includes('At most 2 rounds') && hunt.nodes[1].task.includes('never by reading its source'))
   assert.ok(md.includes('use \`build-and-hunt\`'), 'auto rules point spec-matching builds at build-and-hunt')
+  // Leaner hunts: cases made in code with short replies (a runaway reply cost an R13 Auto run 21 minutes twice),
+  // and fixes checked by rerunning the hunters' saved scripts before any second round.
+  assert.ok(hunt.nodes[1].task.includes('think in code') && hunt.nodes[1].task.includes('about 1,000 cases each') && hunt.nodes[1].task.includes('saves its comparison script') && hunt.nodes[1].task.includes('rerun every hunter\'s saved script yourself'), 'hunters think in code and save their scripts')
+  assert.ok(md.includes('reruns the hunters\' saved scripts itself'), 'auto rules check fixes with the saved scripts')
   console.log('PASS 17: one agent by default')
 }
 

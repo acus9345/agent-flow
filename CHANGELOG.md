@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - The editor has a light theme. Settings → General → Theme picks Dark, Light or System; Dark stays the default. System follows your computer's setting (or the Claude app's when the editor is open in it) and switches when that changes. The light colors keep the contrast the dark ones have, so text, borders and wires are as easy to read in both. Dark is unchanged. Browsers too old for CSS `light-dark()` (Safari before 17.5) keep the dark theme.
+- Leaner hunts in Build, then hunt, which Auto uses for anything built to match a reference. Hunters now make their cases with generators in a script, about 1,000 each, and keep every reply short. In our URL-parser benchmark, two Auto hunters each lost about 21 minutes to one reply that ran past the model's output limit and was thrown away: roughly 43 of the run's 65 minutes and $8 of its $15. Hunters also save their comparison scripts. After fixing, the builder reruns those scripts itself, and a second round of hunters runs only where they still fail or the first round found several separate causes in ordinary input. Thorough keeps its own numbers and rounds.
 
 ## [0.1.30] - 2026-12-21
 
