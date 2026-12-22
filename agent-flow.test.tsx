@@ -136,6 +136,48 @@ test('the editor server is started with node and gets the state', async ($, on) 
   expect(last?.flow.nodes.map(n => n.id)).toEqual(['write', 'review', 'fix', 'publish', 'ci'])
 })
 
+test('a model list saved before an update gets the current Claude labels', async ($, on) => {
+  const seen = engine(on)
+  on('env.get', (_, e) => ({ value: e.name === 'USERPROFILE' ? 'C:/Users/someone' : undefined }))
+  on('fs.read', (_, e) => {
+    if (!e.path.endsWith('models-cache.json')) throw new Error('no such file')
+    return { value: JSON.stringify([
+      { runner: 'claude', value: 'opus', label: 'Opus' },
+      { runner: 'claude', value: 'claude-opus-5-5', label: 'Pinned' },
+      { runner: 'antigravity', value: 'opus', label: 'Opus' },
+    ]) }
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await seen.clock.settle()
+
+  const list = (seen.pushes.at(-1) as unknown as { catalogModels: { label: string }[] }).catalogModels
+  expect(list.map(m => m.label)).toEqual(['Opus 5.6', 'Pinned', 'Opus'])
+})
+
+test('a shared setting put back to its default while another chat is shown does not come back', async ($, on) => {
+  const seen = engine(on, {
+    editorLines: [
+      { type: 'op', rev: 1, op: { op: 'view', session: 'other-chat' } },
+      { type: 'op', rev: 2, op: { op: 'tailor-handoff', on: false } },
+      { type: 'op', rev: 3, op: { op: 'extra-models', models: ['codex:gpt-6-luna'] } },
+      { type: 'op', rev: 4, op: { op: 'tailor-handoff', on: true } },
+      { type: 'op', rev: 5, op: { op: 'extra-models', models: [] } },
+      // The chat that hosts the editor saves its own workflow next.
+      { type: 'op', rev: 6, op: { op: 'patch', id: 'write', set: { title: 'Write it' }, chat: 'this-session' } },
+      { type: 'op', rev: 7, op: { op: 'view', session: 'this-session' } },
+    ],
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await seen.clock.settle()
+  await seen.clock.settle()
+
+  const last = seen.pushes.at(-1) as unknown as { viewing: string; flow: { nodes: { title: string }[]; tailorHandoff?: boolean; extraModels?: string[] } }
+  expect(last.viewing).toBe('this-session')
+  expect(last.flow.nodes[0]?.title).toBe('Write it')
+  expect(last.flow.tailorHandoff).toBeUndefined()
+  expect(last.flow.extraModels).toBeUndefined()
+})
+
 test('the terminal gets the workflow as text', async ($, on) => {
   const seen = engine(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })

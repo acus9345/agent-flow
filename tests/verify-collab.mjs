@@ -376,7 +376,37 @@ const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = prompt
   assert.ok(md.includes('reruns the hunters\' saved scripts itself'), 'auto rules check fixes with the saved scripts')
   // Models are weighed by plan usage, not API price (docs/plan-usage.md).
   for (const s of ['Weigh models by plan usage, not API price', 'docs/plan-usage.md', 'give subagents `opus` rather than `inherit`', 'Hydrogen 1, Neon about 2 and Carbon about 4 to 8', 'separate, small quota']) assert.ok(md.includes(s), `auto rules weigh plan usage: "${s}"`)
-  assert.ok(fs.existsSync(path.join(ROOT, 'docs', 'plan-usage.md')), 'the weights are documented')
+  const usageDoc = fs.readFileSync(path.join(ROOT, 'docs', 'plan-usage.md'), 'utf8')
+  const guideText = fs.readFileSync(path.join(ROOT, 'cli', 'GUIDE.md'), 'utf8')
+  assert.ok(usageDoc.includes('These weights are not official') && usageDoc.includes('| Haiku 4.5 | 1 |'), 'the weights are documented as unofficial, with the September ones')
+  // The rules, the guide and the doc give the same weights, and none says Haiku 5.5 saves only half.
+  for (const [where, text] of [['auto rules', md], ['guide', guideText]]) {
+    assert.match(text, /counting a Haiku( 5\.5)? token as 1/, where)
+    for (const n of ['about 11', 'about 21', 'about 84', 'under 100,000 tokens', 'about 5.5']) assert.ok(text.includes(n), `${where}: ${n}`)
+    assert.ok(!/saves (only )?about half|2\.2 times/.test(text), `${where}: no old Haiku 4.5 weights`)
+  }
+  for (const n of ['| Sonnet 5.6 | about 11 |', '| Opus 5.6 | about 21 |', '| Fable 5.2 | about 84 |']) assert.ok(usageDoc.includes(n), n)
+  // What every chat shares is saved and read in one place, so no entry point leaves part of it out.
+  {
+    const { applyOp, defaultFlow, joinShared, normalizeFlow, ownPart, sharedPart } = flowMod
+    let f = normalizeFlow({ ...defaultFlow(), auto: true, tailorHandoff: false, extraModels: ['codex:gpt-6-luna'], memory: { team: true, subagents: false } })
+    f = applyOp(f, { op: 'template', action: 'save', title: 'My review', use: 'reviews' }).flow
+    assert.equal(f.templates?.[0]?.title, 'My review')
+    assert.deepEqual(joinShared(ownPart(f), sharedPart(f)), f, 'saving a chat in two parts and joining them loses nothing')
+    for (const rel of ['hooks/agy-hook.mjs', 'hooks/register.tsx', 'cli/af.mjs', 'server/mcp-server.mjs', 'server/standalone.mjs']) {
+      const src = fs.readFileSync(path.join(ROOT, rel), 'utf8')
+      assert.ok(src.includes('joinShared(') && !src.includes('tailorHandoff: sh'), `${rel} joins the shared part with joinShared`)
+    }
+  }
+  assert.ok(everyPromptContext(normalizeFlow({ ...flowMod.defaultFlow(), everyPrompt: true, auto: true }), { cli: 'node af.mjs', guide: 'cli/GUIDE.md', runnerCli: 'node run-local.mjs' }).includes('may be left over from an earlier job'), 'auto mode warns about tasks from an earlier job')
+  // The Claude labels are written in two files; a new model has to reach both.
+  const labels = flowMod.MODELS.filter(m => m.value !== 'inherit')
+  const runLocal = fs.readFileSync(path.join(ROOT, 'cli', 'run-local.mjs'), 'utf8')
+  for (const m of labels) {
+    assert.match(m.label, /^(Opus|Sonnet|Haiku|Fable) \d+(\.\d+)?$/, `${m.value} shows its version`)
+    assert.ok(runLocal.includes(`{ runner: 'claude', value: '${m.value}', label: '${m.label}' }`), `run-local.mjs lists ${m.label}`)
+    assert.equal(flowMod.modelPhrase(m.value), m.value, 'agents get the short name, not the label')
+  }
   console.log('PASS 17: one agent by default')
 }
 
@@ -399,6 +429,27 @@ const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = prompt
     const af = (...args) => spawnSync(process.execPath, [path.join(mod, 'cli', 'af.mjs'), '--chat', 'cli-test', ...args], { env, encoding: 'utf8' })
     const chart = () => JSON.parse(af('show', '--json').stdout)
     const wires = f => f.edges.map(e => `${e.from}>${e.to}:${e.when.includes('FAIL') ? 'fail' : e.when.includes('PASS') ? 'pass' : ''}`)
+
+    // A shared setting put back to its default stays that way (the old value used to survive the save).
+    {
+      const storeFile = path.join(home, '.agent-flow', 'store.json')
+      const token = JSON.parse(fs.readFileSync(storeFile, 'utf8'))['editor-token']
+      let rev = Date.now()
+      const send = op => fetch(`http://127.0.0.1:${port}/api/op`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-flow-token': token }, body: JSON.stringify({ op: { ...op, chat: 'cli-test' }, rev: ++rev, wait: true }) })
+      const until = async ok => {
+        for (let i = 0; i < 50; i += 1) {
+          if (ok(JSON.parse(fs.readFileSync(storeFile, 'utf8')).flow ?? {})) return true
+          await new Promise(done => setTimeout(done, 50))
+        }
+        return false
+      }
+      await send({ op: 'tailor-handoff', on: false })
+      await send({ op: 'extra-models', models: ['codex:gpt-6-luna'] })
+      assert.ok(await until(f => f.tailorHandoff === false && f.extraModels?.length === 1), 'shared settings are saved')
+      await send({ op: 'tailor-handoff', on: true })
+      await send({ op: 'extra-models', models: [] })
+      assert.ok(await until(f => f.tailorHandoff === undefined && f.extraModels === undefined), 'and saved again when put back')
+    }
 
     let r = af('template', 'use', 'small-change', '--task', 'Fix a = b', '--start')
     assert.equal(r.status, 0, r.stderr)

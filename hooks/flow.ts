@@ -25,12 +25,17 @@ export function runnerLabel(runner?: AgentRunner): string {
   return RUNNERS.find(r => r.value === runner)?.label ?? runner
 }
 
+/**
+ * The short names follow Claude Code to each family's newest model; the labels say which that is
+ * (as of Claude Code 2.1.355). When a model comes out, change it here and in discoverLocalModels
+ * (cli/run-local.mjs).
+ */
 export const MODELS: readonly { value: string; label: string }[] = [
   { value: 'inherit', label: 'Same as main agent' },
-  { value: 'opus', label: 'Opus' },
-  { value: 'sonnet', label: 'Sonnet' },
-  { value: 'haiku', label: 'Haiku' },
-  { value: 'fable', label: 'Fable' },
+  { value: 'opus', label: 'Opus 5.6' },
+  { value: 'sonnet', label: 'Sonnet 5.6' },
+  { value: 'haiku', label: 'Haiku 5.5' },
+  { value: 'fable', label: 'Fable 5.2' },
 ]
 
 /** How hard an agent thinks; '' leaves it to the model's own default. */
@@ -608,6 +613,39 @@ export function normalizeFlow(stored: unknown): Flow {
     ...(library.length > 0 ? { library } : {}),
     ...(templates.length > 0 ? { templates } : {}),
   }
+}
+
+// ------------------------------------------------------ shared by every chat
+
+/** What every chat shares: squads, saved blocks and templates, and a few settings. A setting at its default is left out. */
+export function sharedPart(f: Flow) {
+  return {
+    squads: f.squads,
+    ...(f.memory !== undefined ? { memory: f.memory } : {}),
+    ...(f.tailorHandoff === false ? { tailorHandoff: false } : {}),
+    ...(f.extraModels?.length ? { extraModels: f.extraModels } : {}),
+    ...(f.library !== undefined ? { library: f.library } : {}),
+    ...(f.templates !== undefined ? { templates: f.templates } : {}),
+  }
+}
+
+/** What belongs to one chat: its steps, wires, mode and the rest that sharedPart leaves. */
+export function ownPart<T extends object>(f: T) {
+  const { squads: _squads, memory: _memory, tailorHandoff: _tailor, extraModels: _extra, library: _library, templates: _templates, ...own } = f as T & Partial<Flow>
+  return own
+}
+
+/** A chat's flow as stored: its own part with the shared one. */
+export function joinShared(own: Record<string, unknown>, shared: Record<string, unknown>): Flow {
+  return normalizeFlow({
+    ...own,
+    squads: shared.squads,
+    memory: shared.memory,
+    tailorHandoff: shared.tailorHandoff,
+    extraModels: shared.extraModels,
+    library: shared.library,
+    templates: shared.templates,
+  })
 }
 
 // ------------------------------------------------------------------ blocks
@@ -1448,13 +1486,9 @@ export function squadOf(flow: Flow, n: FlowNode): Squad | undefined {
 
 // ----------------------------------------------------------------- wording
 
-export function modelLabel(model: string): string {
-  return MODELS.find(m => m.value === model)?.label ?? model
-}
-
-/** A subagent's model in words: "same model as main", "sonnet". */
+/** A subagent's model in words: "same model as main", "sonnet". No version: agents pass this name on. */
 export function modelPhrase(model: string): string {
-  return model === 'inherit' ? 'same model as main' : modelLabel(model).toLowerCase()
+  return model === 'inherit' ? 'same model as main' : model.toLowerCase()
 }
 
 /** A shell step's command, or what it will look for when only its job is set. */

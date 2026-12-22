@@ -25,7 +25,18 @@ use wry::{PermissionKind, PermissionResponse, WebContext, WebViewBuilder};
 
 const CLASS: &str = "AgentFlowApp";
 const TITLE: &str = "Agent Flow";
-const BG: (u8, u8, u8) = (25, 25, 25);
+/// The window's colors in the editor's two themes: what shows before a page draws, and the
+/// hairline border (0x00BBGGRR).
+struct Skin {
+    bg: (u8, u8, u8, u8),
+    border: u32,
+}
+const DARK: Skin = Skin { bg: (0x19, 0x19, 0x19, 255), border: 0x002d_2d2d };
+const LIGHT: Skin = Skin { bg: (0xfa, 0xf9, 0xf5, 255), border: 0x00d5_d9da };
+
+fn skin(light: bool) -> Skin {
+    if light { LIGHT } else { DARK }
+}
 
 enum UserEvent {
     /// A message from the page: window controls and the drag.
@@ -43,6 +54,8 @@ fn main() {
     let data = data_dir();
     let _ = fs::create_dir_all(&data);
     let saved = load_window(&data);
+    // The theme the editor last showed, so the window opens in it.
+    let mut light = fs::read_to_string(data.join("theme")).is_ok_and(|t| t.trim() == "light");
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let mut builder = WindowBuilder::new()
@@ -60,7 +73,7 @@ fn main() {
     }
     let window = builder.build(&event_loop).expect("window");
     #[cfg(windows)]
-    win11_frame(&window);
+    win11_frame(&window, skin(light).border);
     keep_on_screen(&window);
 
     let mut context = WebContext::new(Some(data.join("webview")));
@@ -74,7 +87,7 @@ fn main() {
     let page = Arc::new(Mutex::new(String::new()));
     let (page_seen, page_now, editor_now, editor_loaded) = (page.clone(), page, editor.clone(), editor);
     let mut web = WebViewBuilder::new_with_web_context(&mut context)
-        .with_background_color((BG.0, BG.1, BG.2, 255))
+        .with_background_color(skin(light).bg)
         .with_initialization_script(INIT_SCRIPT)
         .with_ipc_handler(move |req| {
             let _ = ipc_proxy.send_event(UserEvent::Ipc(req.body().clone()));
@@ -95,7 +108,7 @@ fn main() {
         });
     web = match &start {
         Some(url) if reachable(url) => web.with_url(url),
-        _ => web.with_html(WAITING),
+        _ => web.with_html(WAITING.replacen("<html>", if light { "<html style=\"color-scheme:light\">" } else { "<html style=\"color-scheme:dark\">" }, 1)),
     };
     let webview = web.build(&window).expect("webview");
 
@@ -141,6 +154,16 @@ fn main() {
                 "close" => {
                     save_window(&data, &window);
                     *flow = ControlFlow::Exit;
+                }
+                "theme:light" | "theme:dark" => {
+                    let now = message == "theme:light";
+                    if now != light {
+                        light = now;
+                        let _ = webview.set_background_color(skin(light).bg);
+                        #[cfg(windows)]
+                        win11_frame(&window, skin(light).border);
+                        let _ = fs::write(data.join("theme"), if light { "light" } else { "dark" });
+                    }
                 }
                 "top:on" => window.set_always_on_top(true),
                 "top:off" => window.set_always_on_top(false),
@@ -276,15 +299,14 @@ fn refocus_window(window: &tao::window::Window) {
 
 /// A place saved on a screen since unplugged, or dragged half off one: brought back
 /// whole onto the screen it is mostly on.
-/// Windows 11's rounded corners and a dark hairline border, as Agent HUD's window has.
+/// Windows 11's rounded corners and a hairline border, as Agent HUD's window has.
 #[cfg(windows)]
-fn win11_frame(window: &tao::window::Window) {
+fn win11_frame(window: &tao::window::Window, border: u32) {
     use tao::platform::windows::WindowExtWindows;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
     let hwnd = HWND(window.hwnd() as *mut core::ffi::c_void);
     let corner = DWMWCP_ROUND.0 as u32;
-    let border: u32 = 0x002d_2d2d; // 0x00BBGGRR
     unsafe {
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&corner as *const u32).cast(), 4);
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, (&border as *const u32).cast(), 4);
@@ -418,15 +440,15 @@ const INIT_SCRIPT: &str = r#"
 
 /// Shown while no local agent-flow server is running.
 const WAITING: &str = r#"<!doctype html><html><head><meta charset="utf-8"><style>
-html,body{margin:0;height:100%;background:#191919;color:#a3a19b;font:13.5px/1.5 "Anthropic Sans","Segoe UI Variable Text","Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
-#bar{height:44px;display:flex;align-items:center;justify-content:flex-end;padding:0;background:#191919}
-#bar button{width:44px;height:44px;border:0;border-radius:0;background:transparent;color:#a3a19b;font-size:14px;cursor:pointer}
-#bar button:hover{background:#2a2a2a;color:#eae9e6}
+html,body{margin:0;height:100%;background:light-dark(#faf9f5,#191919);color:light-dark(#5f5e5a,#a3a19b);font:13.5px/1.5 "Anthropic Sans","Segoe UI Variable Text","Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+#bar{height:44px;display:flex;align-items:center;justify-content:flex-end;padding:0}
+#bar button{width:44px;height:44px;border:0;border-radius:0;background:transparent;color:inherit;font-size:14px;cursor:pointer}
+#bar button:hover{background:light-dark(#e8e7e2,#2a2a2a);color:light-dark(#1f1e1d,#eae9e6)}
 #bar button:last-child:hover{background:#c42b1c;color:#fff}
 main{height:calc(100% - 44px);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center;padding:0 28px}
-b{color:#eae9e6;font:400 20px/1.3 "Copernicus","Tiempos Text",Georgia,Cambria,serif}
-div.hint{max-width:400px;color:#8a8883}
-code{font:12.5px/1.4 "Cascadia Code",Consolas,monospace;color:#eae9e6;background:#2a2a2a;border:1px solid #363636;border-radius:5px;padding:1px 6px}
+b{color:light-dark(#1f1e1d,#eae9e6);font:400 20px/1.3 "Copernicus","Tiempos Text",Georgia,Cambria,serif}
+div.hint{max-width:400px;color:light-dark(#6d6c69,#8a8883)}
+code{font:12.5px/1.4 "Cascadia Code",Consolas,monospace;color:light-dark(#1f1e1d,#eae9e6);background:light-dark(#efeee9,#2a2a2a);border:1px solid light-dark(#dad9d5,#363636);border-radius:5px;padding:1px 6px}
 </style></head><body>
 <div id="bar"><button onclick="ipc.postMessage('min')" title="Minimize">&#8211;</button><button onclick="ipc.postMessage('close')" title="Close">&#10005;</button></div>
 <main><b>No active session</b><div class="hint">Run <code>/agent-flow</code> in a coding agent or start the local server with <code>node cli/af.mjs open</code>. Connects automatically.</div></main>

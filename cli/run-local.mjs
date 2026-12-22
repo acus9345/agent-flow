@@ -374,10 +374,11 @@ export function discoverLocalModels({ refresh = false } = {}) {
   if (agents.antigravity?.installed) out.push(...discoverAgyModels(agents.antigravity.path, refresh))
   if (agents.claude?.installed) {
     out.push(
-      { runner: 'claude', value: 'opus', label: 'Opus' },
-      { runner: 'claude', value: 'sonnet', label: 'Sonnet' },
-      { runner: 'claude', value: 'haiku', label: 'Haiku' },
-      { runner: 'claude', value: 'fable', label: 'Fable' },
+      // Same labels as MODELS in hooks/flow.ts.
+      { runner: 'claude', value: 'opus', label: 'Opus 5.6' },
+      { runner: 'claude', value: 'sonnet', label: 'Sonnet 5.6' },
+      { runner: 'claude', value: 'haiku', label: 'Haiku 5.5' },
+      { runner: 'claude', value: 'fable', label: 'Fable 5.2' },
     )
   }
   if (agents.codex?.installed) out.push(...discoverCodexModels())

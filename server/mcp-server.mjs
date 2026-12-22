@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { spawn, spawnSync } from 'node:child_process'
 
 process.removeAllListeners('warning')
-const { normalizeFlow, ordered, preloadSkillsOn, whenWords, runnerOf, stepNumbers, teamOf, templateList } = await import('../hooks/flow.ts')
+const { joinShared, ordered, preloadSkillsOn, whenWords, runnerOf, stepNumbers, teamOf, templateList } = await import('../hooks/flow.ts')
 const { detectLocalAgents, discoverLocalModels, runLocalAgent } = await import('../cli/run-local.mjs')
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -316,7 +316,7 @@ function flowOf(store, chat) {
   const own = store[`flow:${chat}`]
   const shared = store.flow && typeof store.flow === 'object' ? store.flow : {}
   const base = own && typeof own === 'object' ? own : { nodes: [], edges: [] }
-  return normalizeFlow({ ...base, squads: shared.squads, memory: shared.memory, tailorHandoff: shared.tailorHandoff, extraModels: shared.extraModels, library: shared.library, templates: shared.templates })
+  return joinShared(base, shared)
 }
 
 async function isAlive(port) {

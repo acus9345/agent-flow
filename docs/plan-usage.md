@@ -2,7 +2,7 @@
 
 Agent Flow chooses models by how fast they use a subscription plan's usage limits, not by API prices. Most people run Claude Code and Antigravity on a plan, so the cost that matters is how much of the 5-hour and weekly limits a run uses.
 
-API prices give a misleading picture of that. Per token, Haiku 5.5 costs 1/40 of Opus 5.5 on the API, but on a Claude plan Haiku 4.5 uses about half as much as Opus 5.5.
+API prices get the order right, but they make Haiku and Fable look about half as heavy as they are. With Sonnet 5.6 as 1, API input prices put Haiku 5.5 at 0.05, Opus 5.6 at 2 and Fable 5.2 at 4. On the plan, they measured about 0.09, 2 and 7.7.
 
 ## Where the weights are used
 
@@ -14,11 +14,41 @@ The weights are guidance for the agent that builds the chart. No code computes w
 
 ## Claude plans
 
-**These weights are not official.** They are one person's measurement: one Max 20x account in September 2026, read off the usage display in 1% steps. The author says the weights changed three times that month. Anthropic publishes no per-model weights. Treat them as a rough guide that may already be out of date.
+**These weights are not official.** Anthropic publishes no per-model weights. The current ones are one person's measurement: one Max 5x account on 22 December 2026, read off the 5-hour meter in 1% steps, with several models read only once. Treat them as a rough guide that may already be out of date.
 
 Anthropic's only statement on this is about Fable. Its help page on Fable says Fable models "use [weekly limits] faster than other Claude models", and that "you can use up to 50% of your weekly usage limits on Fable models at no extra cost" on Max, Ultra and premium seats ([Claude Fable models on your plan](https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan), checked 21 December 2026). On Pro and standard Team seats, Fable is not part of the plan's usage limits.
 
-The numbers Agent Flow uses come from one unofficial measurement: [Claude Code の使用量はどう数えられているのか](https://zenn.dev/tksfjt1024/articles/25c0ab111c277c), by tksfjt1024, published 1 October 2026. The author measured a Max 20x plan with Claude Code in September 2026. A proxy logged each request's tokens and the plan's utilization headers, and the author counted how many tokens moved the usage display by 1%.
+### Current models, December 2026
+
+Plan usage per input token, relative to Haiku 5.5 in requests under 100,000 tokens:
+
+| Model | Weight | Input tokens per 1% of the 5-hour meter | Readings |
+|---|---|---|---|
+| Haiku 5.5, requests under 100,000 tokens | 1 | about 5.2–5.6 million | two |
+| Haiku 5.5, requests over 100,000 tokens | about 5.5 | see below | a separate run |
+| Sonnet 5.6 | about 11 | about 500,000 (475,000 in 153,000-token requests) | two sizes |
+| Sonnet 5.5 | about 12.5 | about 430,000 | one |
+| Opus 5.6 | about 21 | about 260,000 (±15%) | four, pooled |
+| Opus 5.5 | about 22 | about 240,000 | one |
+| Fable 5.2 | about 84 | about 64,000 | one |
+
+With Sonnet 5.6 as 1, that is Haiku 0.09, Opus about 2 and Fable about 7.7. The differences between 5.5 and 5.6 are within the error, so Agent Flow gives both the same weight.
+
+**Haiku has two rates.** In a separate run the same day, Haiku 5.5 used about 5.5 times more per token in requests over 100,000 tokens. That fits its API price: $0.10 per million input tokens for prompts up to 100,000 tokens and $0.50 above that, charged on the whole request. Cache reads count toward the 100,000. Sonnet 5.6 showed no such step.
+
+How it was measured: a proxy logged each request's tokens and the plan's utilization header. Each reading started right after the meter moved by 1%, sent a burst of large requests with caching off and replies of about 4 tokens, then filled up with small Haiku requests until the meter moved again.
+
+Caveats:
+
+- **Only the ratios are safe to use.** The evening before, the same account's meter moved about twice as fast for the same tokens. The reason is unknown.
+- The ratios shift too. That evening's rougher run, with other sessions using the account, put Opus 5.5 at about 1.5 times Sonnet 5.5 and Fable 5.2 at about 5.3 times.
+- Only input tokens were measured. The output and cache weights below come from the older measurement.
+- It was measured on Max 5x only, and on the 5-hour meter, not the weekly one.
+- Fable also counts against its own "up to 50% of weekly" allowance, which was not measured.
+
+### Older models and token types, September 2026
+
+These come from another unofficial measurement: [Claude Code の使用量はどう数えられているのか](https://zenn.dev/tksfjt1024/articles/25c0ab111c277c), by tksfjt1024, published 1 October 2026. The author measured one Max 20x account in September 2026 in much the same way, and says the calculation changed without notice three times that month.
 
 Plan usage per token, relative to Haiku 4.5:
 
@@ -30,6 +60,8 @@ Plan usage per token, relative to Haiku 4.5:
 | Opus 5 | 2.75 |
 | Fable 5.1 | 10 |
 
+**Don't mix the two tables.** This one counts from Haiku 4.5, which is a much heavier model on the plan than Haiku 5.5. Agent Flow used to assume the two weighed the same, and so said that Haiku saves only about half against Opus. That is true of Haiku 4.5 but not of Haiku 5.5, which is what `haiku` runs now. Between Sonnet, Opus and Fable, the two tables roughly agree (1 : 1.5 : 6.7 here).
+
 Weight per token type, relative to an input token:
 
 | Token type | Weight |
@@ -39,22 +71,16 @@ Weight per token type, relative to an input token:
 | Cache write (5-minute and 1-hour) | 1.25 |
 | Cache read | 0.025 |
 
-The article's formula for one request is: model weight × (input + 1.25 × cache write + 5 × output + 0.025 × cache read).
+The article's formula for one request is: model weight × (input + 1.25 × cache write + 5 × output + 0.025 × cache read). The token-type weights were measured on only a few models (cache write on Opus 5 alone). Agent Flow assumes they still hold for the current ones.
 
-Caveats, all from the article:
+### What follows for choosing models
 
-- It was measured on Max 20x only, not on Pro or Max 5x.
-- The calculation changed without notice in mid-September 2026, three times that month, and it can change again.
-- Token-type weights were measured on only a few models (cache write on Opus 5 alone).
-- Fable also counts against its own "up to 50% of weekly" allowance, which the article doesn't cover.
-- Haiku 5.5 and Fable 5.2 were not measured. Agent Flow assumes they weigh about the same as Haiku 4.5 and Fable 5.1.
-
-What follows for choosing models:
-
-- **Opus 5.5 costs the plan only about 1.5 times what Sonnet 5.5 does.** It goes on the core work.
-- **Haiku saves about half against Opus,** not the 40 times API prices suggest. It is worth it for mechanical steps (watching CI, running a fixed command, formatting), not for the workers on the main task.
-- **A Fable token uses about 4.5 times the plan usage of an Opus 5.5 token.** Fable is for the one step that needs it most. Never use it for agents that run many times or side by side. When the session runs on Fable, subagents get `opus` rather than `inherit`, which would put each of them on Fable.
-- **Output costs 5 times input, and cache reads almost nothing.** Long replies and high effort (more thinking, which is output) cost the most. Resuming an agent that already read the files is cheap; a fresh agent pays again to load its context.
+- **Haiku costs the plan very little:** about 1/21 of Opus and 1/11 of Sonnet per token, in requests under 100,000 tokens. Use it freely for mechanical steps (watching CI, running a fixed command, formatting).
+- **Low cost is no reason to give Haiku the core work.** These numbers say what a token costs, not whether the model is good enough for the step. Decide that first.
+- **Keep a Haiku agent's context under 100,000 tokens.** Above that it still costs only about a quarter of Opus per token, but 5.5 times its own low rate, on every token of the request. Give it one short job rather than a long session.
+- **Opus costs about twice what Sonnet does.** It goes on the core work. Sonnet is worth it for well-specified parts that don't need Opus.
+- **A Fable token uses about 4 times the plan usage of an Opus token.** Fable is for the one step that needs it most. Never use it for agents that run many times or side by side. When the session runs on Fable, subagents get `opus` rather than `inherit`, which would put each of them on Fable.
+- **Output costs about 5 times input, and cache reads almost nothing.** Long replies and high effort (more thinking, which is output) cost the most. Resuming an agent that already read the files is cheap; a fresh agent pays again to load its context.
 
 ## Antigravity plans
 
@@ -99,13 +125,13 @@ Agent HUD can't measure these weights from your own history. It records tokens p
 
 ## For comparison: API prices
 
-API list prices per million tokens, from [Anthropic's pricing page](https://platform.claude.com/docs/en/about-claude/pricing), checked 21 December 2026. Agent Flow does not use these to choose models.
+API list prices per million tokens, from [Anthropic's pricing page](https://platform.claude.com/docs/en/about-claude/pricing), checked 22 December 2026. Agent Flow does not use these to choose models.
 
 | Model | Input | Output |
 |---|---|---|
 | Haiku 5.5 (prompts up to 100,000 tokens; $0.50 / $2.50 above that) | $0.10 | $0.50 |
-| Sonnet 5.5 | $2 | $10 |
-| Opus 5.5 | $4 | $20 |
+| Sonnet 5.6, Sonnet 5.5 | $2 | $10 |
+| Opus 5.6, Opus 5.5 | $4 | $20 |
 | Fable 5.2 | $8 | $40 |
 
 ## Updating these numbers

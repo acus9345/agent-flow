@@ -27,7 +27,7 @@ const ROOT = dirname(HERE)
 const HOME = homedir()
 const STATE_FILE = join(tmpdir(), 'agent-flow-agy-hook-state.json')
 
-const { normalizeFlow } = await import('./flow.ts')
+const { joinShared, normalizeFlow } = await import('./flow.ts')
 const { everyPromptContext, runPrompt, workflowText } = await import('./prompts.ts')
 
 function emit(obj) {
@@ -135,14 +135,7 @@ function flowOf(store, chat) {
   const own = store[`flow:${chat}`]
   const shared = store.flow && typeof store.flow === 'object' ? store.flow : {}
   const base = own && typeof own === 'object' ? own : { nodes: [], edges: [] }
-  return normalizeFlow({
-    ...base,
-    squads: shared.squads,
-    memory: shared.memory,
-    tailorHandoff: shared.tailorHandoff,
-    extraModels: shared.extraModels,
-    library: shared.library,
-  })
+  return joinShared(base, shared)
 }
 
 function buildWorkflowSummary(flow, chatId) {

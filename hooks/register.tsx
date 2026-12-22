@@ -19,6 +19,7 @@ import {
   EFFORTS,
   effortOf,
   emptyRun,
+  joinShared,
   markRun,
   LIMITS,
   MAX_LOOPS,
@@ -32,9 +33,11 @@ import {
   nodeFields,
   nodeTags,
   normalizeFlow,
+  ownPart,
   parseOp,
   preloadSkillsOn,
   RUNNERS,
+  sharedPart,
   stepNumbers,
   teamOf,
   WHEN_PRESETS,
@@ -116,7 +119,7 @@ const CHECK_IN_MS = 1_500
 // Raise it whenever the server or the ops change: a session running newer code
 // takes the editor over from one that runs older code (only the session that
 // edits the mod reloads it; the others keep the code they started with).
-const HOST_VERSION = 30
+const HOST_VERSION = 31
 let isTakingOver = false
 // A claim to start the server holds this long: a server waits 3 s for the port
 // before it takes the next one, and the other sessions must find it after that.
@@ -293,21 +296,6 @@ function remember(before: Flow, key: string): void {
 
 // ------------------------------------------------------- one workflow per chat
 
-function sharedPart(f: Flow) {
-  return {
-    squads: f.squads,
-    ...(f.memory !== undefined ? { memory: f.memory } : {}),
-    ...(f.tailorHandoff === false ? { tailorHandoff: false } : {}),
-    ...(f.extraModels?.length ? { extraModels: f.extraModels } : {}),
-    ...(f.library !== undefined ? { library: f.library } : {}),
-    ...(f.templates !== undefined ? { templates: f.templates } : {}),
-  }
-}
-function ownPart(f: Flow) {
-  const { squads: _squads, memory: _memory, tailorHandoff: _tailor, extraModels: _extra, library: _library, templates: _templates, ...own } = f
-  return own
-}
-
 /**
  * A chat continued under a new id (compacted, forked or resumed) keeps the workflow, the claim
  * and the editor's view of the chat it came from. The transcript's `derived-from` record names it.
@@ -359,7 +347,7 @@ async function loadFlowOf($: $, id: string): Promise<Flow> {
     base = sh
     await Promise.all([$.store.set(STORE_SPLIT, true), $.store.set(`flow:${id}`, ownPart(normalizeFlow(sh)))]).catch(() => undefined)
   }
-  return normalizeFlow({ ...base, squads: sh.squads, memory: sh.memory, tailorHandoff: sh.tailorHandoff, extraModels: sh.extraModels, library: sh.library, templates: sh.templates })
+  return joinShared(base, sh)
 }
 
 // The chat whose workflow the editor shows ('' for this one), the workflows of other
@@ -647,7 +635,7 @@ async function saveFlow($: $, change: (flow: Flow) => Flow, target = viewed()): 
     saved = change(await editFlow($, target))
     viewFlows.set(target, saved)
     // The shared parts (squads and the rest) are this chat's too.
-    await update($, flowAtom, f => ({ ...f, ...sharedPart(saved) }))
+    await update($, flowAtom, f => ({ ...ownPart(f), ...sharedPart(saved) }))
   }
   const own = await read($, flowAtom)
   hasStepEffort = own.nodes.some(n => n.kind === 'main' && n.effort !== '')
@@ -964,10 +952,13 @@ async function loadCatalogModels($: $, refresh = false): Promise<void> {
   const parseList = (raw: string) => {
     const parsed: unknown = JSON.parse(raw || '[]')
     return Array.isArray(parsed)
-      ? parsed.filter(
-          (m): m is { runner: string; value: string; label: string } =>
-            isRecord(m) && typeof m.runner === 'string' && typeof m.value === 'string' && typeof m.label === 'string',
-        )
+      ? parsed
+          .filter(
+            (m): m is { runner: string; value: string; label: string } =>
+              isRecord(m) && typeof m.runner === 'string' && typeof m.value === 'string' && typeof m.label === 'string',
+          )
+          // A list saved before an update still has the old Claude labels.
+          .map(m => (m.runner === 'claude' ? { ...m, label: MODELS.find(x => x.value === m.value)?.label ?? m.label } : m))
       : []
   }
   if (!refresh) {
@@ -2498,7 +2489,7 @@ export const register: Register = on => {
           <Select key={`kind:${id}`} label="Agent" value={node.kind}
             options={[{ value: 'main', label: 'main agent' }, { value: 'subagent', label: 'subagent' }, { value: 'discussion', label: 'discussion' }]}
             onSelect={v => patch({ kind: v })()} />
-          {isSub && <Select key={`model:${id}`} label="Model" value={node.model} options={models.map(m => ({ value: m.value, label: m.value }))} onSelect={v => patch({ model: v })()} />}
+          {isSub && <Select key={`model:${id}`} label="Model" value={node.model} options={models.map(m => ({ value: m.value, label: m.value === 'inherit' ? 'inherit' : m.label }))} onSelect={v => patch({ model: v })()} />}
           {node.kind === 'discussion' && (
             <Select key={`rounds:${id}`} label="Rounds" value={String(node.rounds)}
               options={Array.from({ length: MAX_ROUNDS }, (_, i) => ({ value: String(i + 1), label: String(i + 1) }))}
@@ -2513,7 +2504,7 @@ export const register: Register = on => {
                   onInput={v => drafts.set(`pname:${id}:${i}`, v)}
                   onSubmit={v => { drafts.delete(`pname:${id}:${i}`); setP({ name: v })() }} />
                 <Select key={`pmodel:${id}:${i}`} label="Model" value={p.model}
-                  options={(MODELS.some(m => m.value === p.model) ? MODELS : [...MODELS, { value: p.model, label: p.model }]).map(m => ({ value: m.value, label: m.value }))}
+                  options={(MODELS.some(m => m.value === p.model) ? MODELS : [...MODELS, { value: p.model, label: p.model }]).map(m => ({ value: m.value, label: m.value === 'inherit' ? 'inherit' : m.label }))}
                   onSelect={v => setP({ model: v })()} />
                 <Input key={`prole:${id}:${i}`} label="Viewpoint" rows={2} value={draft(`prole:${id}:${i}`, p.role)} submitLabel="save"
                   placeholder="What this agent argues for"

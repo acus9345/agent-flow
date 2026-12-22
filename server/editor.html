@@ -1786,7 +1786,15 @@ function onThemeChange() {
   if (looping.size) void document.body.offsetWidth
   for (const [t, was] of looping) t.style.animationName = was
   syncThemePicker()
+  tellWindowTheme()
 }
+/** Tells the desktop app's window which theme shows: its border and the page behind this one follow it. */
+function tellWindowTheme() {
+  if (!window.__agentFlowApp || !window.ipc) return
+  const light = HAS_LIGHT_DARK && (themeNow() === 'light' || (themeNow() === 'system' && !matchMedia('(prefers-color-scheme: dark)').matches))
+  window.ipc.postMessage(light ? 'theme:light' : 'theme:dark')
+}
+tellWindowTheme()
 new MutationObserver(onThemeChange).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (themeNow() === 'system') onThemeChange() })
 // When an agent may ask an advisor.
@@ -4524,7 +4532,7 @@ function sessionCatalogModels(host = activeSessionRunner()) {
   if (host === 'claude') {
     return ((S && S.models) || [])
       .filter(m => m.value !== 'inherit')
-      .map(m => ({ runner: 'claude', value: m.value, label: m.value, key: modelKeyOf('claude', m.value) }))
+      .map(m => ({ runner: 'claude', value: m.value, label: m.label || m.value, key: modelKeyOf('claude', m.value) }))
   }
   return []
 }

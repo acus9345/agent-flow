@@ -12,7 +12,7 @@ import { spawn, spawnSync } from 'node:child_process'
 // The mod's own workflow code, read as TypeScript (Node 22.6+ strips the types); its
 // note about the module type is noise for whoever runs this.
 process.removeAllListeners('warning')
-const { FAIL, PASS, builtInTemplates, normalizeFlow, ordered, preloadSkillsOn, runnerOf, stepNumbers, teamOf, templateList, whenWords } = await import('../hooks/flow.ts')
+const { FAIL, PASS, builtInTemplates, joinShared, ordered, preloadSkillsOn, runnerOf, stepNumbers, teamOf, templateList, whenWords } = await import('../hooks/flow.ts')
 const { detectLocalAgents, discoverLocalModels, runLocalAgent } = await import('./run-local.mjs')
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -102,7 +102,7 @@ function flowOf(store, chatId) {
   const own = store[`flow:${chatId}`]
   const shared = store.flow && typeof store.flow === 'object' ? store.flow : {}
   const base = own && typeof own === 'object' ? own : { nodes: [], edges: [] }
-  return normalizeFlow({ ...base, squads: shared.squads, memory: shared.memory, tailorHandoff: shared.tailorHandoff, extraModels: shared.extraModels, library: shared.library, templates: shared.templates })
+  return joinShared(base, shared)
 }
 
 // ----------------------------------------------------------------- sending ops

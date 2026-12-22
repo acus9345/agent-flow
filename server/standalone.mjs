@@ -20,6 +20,7 @@ const {
   applyOp,
   EFFORTS,
   emptyRun,
+  joinShared,
   LIMITS,
   markRun,
   markStep,
@@ -27,10 +28,12 @@ const {
   nodeTags,
   normalizeFlow,
   ordered,
+  ownPart,
   parseOp,
   PAYLOADS,
   reportsOf,
   RUNNERS,
+  sharedPart,
   SQUAD_TEMPLATES,
   templateList,
   stepNumbers,
@@ -329,27 +332,13 @@ function runDirectFallback(chatId, item) {
 const redoStack = []
 const clients = new Set()
 
-function ownPart(f) {
-  const { squads: _s, memory: _m, tailorHandoff: _t, extraModels: _x, library: _l, templates: _tp, ...own } = f
-  return own
-}
-function sharedPart(f) {
-  return {
-    squads: f.squads,
-    memory: f.memory,
-    ...(f.tailorHandoff === false ? { tailorHandoff: false } : {}),
-    ...(f.extraModels?.length ? { extraModels: f.extraModels } : {}),
-    library: f.library,
-    templates: f.templates,
-  }
-}
 
 function loadFlow(chatId) {
   store = readStore()
   const own = store[`flow:${chatId}`]
   const shared = store.flow && typeof store.flow === 'object' ? store.flow : {}
   const base = own && typeof own === 'object' ? own : { nodes: [], edges: [] }
-  return normalizeFlow({ ...base, squads: shared.squads, memory: shared.memory, tailorHandoff: shared.tailorHandoff, extraModels: shared.extraModels, library: shared.library, templates: shared.templates })
+  return joinShared(base, shared)
 }
 
 function saveFlow(chatId, nextFlow) {
@@ -363,7 +352,8 @@ function saveFlow(chatId, nextFlow) {
     own.everyPrompt = prev.everyPrompt
   }
   store[`flow:${chatId}`] = own
-  store.flow = { ...(store.flow && typeof store.flow === 'object' ? store.flow : {}), ...sharedPart(nextFlow) }
+  // The old shared part goes first: a setting back at its default is left out of the new one.
+  store.flow = { ...ownPart(store.flow && typeof store.flow === 'object' ? store.flow : {}), ...sharedPart(nextFlow) }
   if (!store.chats || typeof store.chats !== 'object') store.chats = {}
   if (!store.chats[chatId]) store.chats[chatId] = Date.now()
   store.viewing = viewing
