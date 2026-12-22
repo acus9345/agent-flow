@@ -2,8 +2,10 @@
 
 ## [Unreleased]
 
+## [0.1.32] - 2026-12-22
+
 - Fixed: Auto mode's rules and the chart guide used out-of-date plan-usage weights. They took Haiku 5.5 to weigh the same as Haiku 4.5 and said Haiku saves only about half against Opus. A new measurement puts Haiku 5.5 at about 1/21 of Opus per token, and Sonnet at about half of Opus, while Haiku requests over 100,000 tokens use about 5.5 times more per token. The advice now says to use Haiku freely for mechanical steps and keep its context small. Core work stays on Opus. `docs/plan-usage.md` has the new numbers, including Opus 5.6 and Sonnet 5.6, and keeps the September ones for Haiku 4.5. They are still one person's unofficial measurement.
-- The model selector shows which version each Claude model is, including the new Opus 5.6 and Sonnet 5.6: Opus 5.6, Sonnet 5.6, Haiku 5.5 and Fable 5.2. Saved charts need no change, because `opus` and `sonnet` already run the newest version once Claude Code is up to date (checked on 2.1.355). To keep an agent on an older version, add its ID, such as `claude-opus-5-5`, under Settings → Models → Add custom model.
+- The model selector shows which version each Claude model is: Opus 5.6 and Sonnet 5.6 (both new), Haiku 5.5 and Fable 5.2. Saved charts need no change, because `opus` and `sonnet` already run the newest version once Claude Code is up to date (checked on 2.1.355). To keep an agent on an older version, add its ID, such as `claude-opus-5-5`, under Settings → Models → Add custom model.
 - Fixed: with Auto mode on for every prompt, the agent got the last job's task as this one's instructions, because the chart still held it. It is now told that tasks on the chart may be left over and that the prompt is the task.
 - Fixed: turning "Tailor handoffs" back on or removing the last extra model could be undone. In Antigravity and other agents outside Claude Code it was never saved; in Claude Code the old setting could come back when it was changed while the editor showed another chat.
 - Fixed: in Antigravity, workflow prompts left out the templates you saved.
