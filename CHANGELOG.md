@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.1.33] - 2026-12-23
+
+- Fixed: while a step was running, the desktop window used about half of one CPU core, even with other windows covering it. The step's glow and the moving wire were redrawn at the screen's full rate, 165 times a second on the PC where this was measured. They now move 12 times a second and stop while the window is covered or minimized. Measured with one running step and a moving wire: 45% of a core before, 6% now, and under 1% while covered. In a browser tab, too, they are slower and stop while the tab is hidden.
+
 ## [0.1.32] - 2026-12-22
 
 - Fixed: Auto mode's rules and the chart guide used out-of-date plan-usage weights. They took Haiku 5.5 to weigh the same as Haiku 4.5 and said Haiku saves only about half against Opus. A new measurement puts Haiku 5.5 at about 1/21 of Opus per token, and Sonnet at about half of Opus, while Haiku requests over 100,000 tokens use about 5.5 times more per token. The advice now says to use Haiku freely for mechanical steps and keep its context small. Core work stays on Opus. `docs/plan-usage.md` has the new numbers, including Opus 5.6 and Sonnet 5.6, and keeps the September ones for Haiku 4.5. They are still one person's unofficial measurement.

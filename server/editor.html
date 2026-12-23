@@ -669,7 +669,7 @@
   #wires .wire { fill: none; stroke-width: 1.7; transition: stroke-width 160ms var(--ease-out), opacity 200ms ease, stroke 180ms ease; }
   #wires .wire.loop { stroke-dasharray: 5 4; }
   #wires .wire.advise, #wires .wire.report { stroke-dasharray: 1.8 5; stroke-linecap: round; stroke-width: 2; }
-  #wires .wire.flowing { stroke-dasharray: 6 6; animation: flowing .7s linear infinite; }
+  #wires .wire.flowing { stroke-dasharray: 6 6; animation: flowing .7s linear infinite paused; } /* moved on by the run clock, as all paused ones here */
   @keyframes flowing { to { stroke-dashoffset: -12; } }
   #wires .off { opacity: 0.35; }
   #wires .hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
@@ -764,7 +764,7 @@
   .node.drop-into { border-color: var(--claude); transform: scale(1.015); box-shadow: 0 0 0 3px var(--claude-soft), 0 12px 28px light-dark(rgba(0, 0, 0, 0.22), rgba(0, 0, 0, 0.44)); }
   .node.k-advisor { border-style: dashed; border-color: light-dark(#a0afc6, #424f63); }
   .node.k-report { border-style: dashed; border-color: light-dark(#9aae94, #465740); }
-  .node.st-running { border-color: var(--warning); animation: stepRunning 1.9s ease-in-out infinite; }
+  .node.st-running { border-color: var(--warning); animation: stepRunning 1.9s ease-in-out infinite paused; }
   @keyframes stepRunning {
     0%, 100% { border-color: var(--warning); box-shadow: 0 0 0 0 light-dark(rgba(128, 92, 0, 0.28), rgba(223, 175, 82, 0.28)), 0 8px 22px light-dark(rgba(0, 0, 0, 0.19), rgba(0, 0, 0, 0.38)); }
     50% { border-color: light-dark(#8f6e26, #9e7c36); box-shadow: 0 0 0 4px light-dark(rgba(128, 92, 0, 0.08), rgba(223, 175, 82, 0.08)), 0 8px 22px light-dark(rgba(0, 0, 0, 0.19), rgba(0, 0, 0, 0.38)); }
@@ -1031,7 +1031,7 @@
   #cxMic:is(.listening, .wait) .i-stop { display: block; }
   #composer #cxMic:is(.listening, .wait) { border-radius: 7px; background: light-dark(#adaca9, #4f4f4f); color: light-dark(#1f1e1b, #f3f3f3); }
   #composer #cxMic.listening:hover { background: light-dark(#9f9e9a, #5a5a5a); }
-  #cxMic.wait svg { animation: runBusy 1.1s ease-in-out infinite; }
+  #cxMic.wait svg { animation: runBusy 1.1s ease-in-out infinite paused; }
   #task:focus { border: 0; outline: none; }
   #task::placeholder { color: light-dark(#5c5b58, #9e9c96); }
 
@@ -1095,7 +1095,7 @@
   #run:hover { background: var(--claude-btn-hover); transform: translateY(-1px); box-shadow: 0 4px 12px light-dark(rgba(164, 72, 40, 0.32), rgba(217, 119, 87, 0.32)); }
   #run:active { transform: scale(0.93); }
   #run.busy { background: light-dark(#bdbcb8, #444); color: var(--text); }
-  #run.busy svg { animation: runBusy 1.4s ease-in-out infinite; }
+  #run.busy svg { animation: runBusy 1.4s ease-in-out infinite paused; }
   @keyframes runBusy { 50% { opacity: 0.35; } }
   #run svg { width: 14px; height: 14px; transition: transform 180ms var(--ease-spring); }
   #run:hover svg { transform: translateY(-1px); }
@@ -1290,7 +1290,7 @@
   .cv-an { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .cv-ad { font-weight: 500; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .cv-am { color: var(--muted); font-size: 12px; display: flex; align-items: center; gap: 6px; }
-  .cv-live { width: 7px; height: 7px; border-radius: 50%; background: var(--warning); animation: cvPulse 1.2s ease-in-out infinite; }
+  .cv-live { width: 7px; height: 7px; border-radius: 50%; background: var(--warning); animation: cvPulse 1.2s ease-in-out infinite paused; }
   @keyframes cvPulse { 50% { opacity: 0.35; } }
   .cv-agent.st-failed { border-color: light-dark(rgba(174, 63, 76, 0.45), rgba(224, 108, 117, 0.45)); }
   .cv-agent > .cv-fold { padding: 6px 14px 12px; border-top: 1px solid var(--line); display: none; flex-direction: column; gap: 8px; font: 14px/1.6 var(--font-serif); }
@@ -2122,6 +2122,28 @@ function applyCam() {
 // ------------------------------------------------------------------ motion
 const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches
 const EASE = t => 1 - Math.pow(1 - t, 4)
+// The animations that show something is running (a step's glow, a wire's moving dashes, the busy
+// pulses) go on as long as the run does. Played by the browser they redraw the window at the
+// screen's full rate, 165 times a second on some, so the CSS keeps them paused and this clock
+// moves them on RUN_FPS times a second, and not at all while nobody can see the page.
+const RUN_MOTIONS = new Set(['stepRunning', 'flowing', 'runBusy', 'cvPulse'])
+const RUN_FPS = 12
+let runClock = 0
+let covered = false                 // the desktop app says when its window is hidden by others or minimized
+const unseen = () => covered || document.hidden
+function moveRunMotions() {
+  const moving = unseen() ? [] : document.getAnimations().filter(a => RUN_MOTIONS.has(a.animationName))
+  if (!moving.length) { clearInterval(runClock); runClock = 0; return }
+  const now = performance.now()
+  for (const a of moving) a.currentTime = now
+}
+function startRunMotions() {
+  if (!runClock && !unseen()) runClock = setInterval(moveRunMotions, 1000 / RUN_FPS)
+}
+document.addEventListener('animationstart', e => { if (RUN_MOTIONS.has(e.animationName)) startRunMotions() })
+document.addEventListener('visibilitychange', startRunMotions)
+/** Called by the desktop app's window. */
+window.afCovered = v => { covered = v; startRunMotions() }
 let glide = 0                       // the camera glide running now; a newer one or the person's own pan stops it
 let lastUserCam = 0                 // when the person last panned or zoomed: following the run waits a while after
 function glideTo(to, ms = 340) {
@@ -6045,7 +6067,7 @@ function teleOf(n) {
 // Running steps' clocks tick without a state push.
 setInterval(() => {
   if (!S || !S.run || !S.run.isActive) return
-  for (const n of flow.nodes) if (S.run.statuses[n.id] === 'running') { const b = nodeBox(n.id); if (b) b.querySelector('.tele').textContent = teleOf(n) }
+  for (const n of flow.nodes) if (S.run.statuses[n.id] === 'running') { const b = nodeBox(n.id); const t = b && b.querySelector('.tele'), text = teleOf(n); if (t && t.textContent !== text) t.textContent = text }
 }, 1000)
 // A finished step's record on its card: what came back, in a few lines; a click opens all of it.
 function renderRecord(box, n) {
@@ -6467,6 +6489,7 @@ function copyText(text) {
 // ------------------------------------------------- inside the Agent Flow app
 if (window.__agentFlowApp && window.ipc) {
   document.documentElement.classList.add('app')
+  window.ipc.postMessage('covered?')
   const pin = document.querySelector('[data-win=top]')
   let onTop = false
   try { onTop = localStorage.getItem('af-top') === '1' } catch {}

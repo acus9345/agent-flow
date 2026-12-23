@@ -153,6 +153,16 @@ const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = prompt
   }
   const html = fs.readFileSync(path.join(ROOT, 'server', 'editor.html'), 'utf8')
   for (const m of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(m[1])
+  // An endless animation redraws the window at the screen's full rate for as long as it runs, so the
+  // editor's run clock moves them instead. The dictation caret blinks only while someone dictates.
+  const css = html.slice(html.indexOf('<style>'), html.indexOf('</style>'))
+  const clocked = /const RUN_MOTIONS = new Set\(\[([^\]]+)\]\)/.exec(html)[1].match(/\w+/g)
+  const endless = [...css.matchAll(/animation:\s*(\w+)([^;]*\binfinite\b[^;]*);/g)].filter(m => m[1] !== 'tsBlink')
+  assert.ok(endless.length >= 5, 'the endless animations are found')
+  for (const [rule, name] of endless) {
+    assert.match(rule, /\bpaused\b/, name + ' is paused in the CSS')
+    assert.ok(clocked.includes(name), name + ' is moved by the run clock')
+  }
   console.log('PASS 8: JS & editor.html syntax checks')
 }
 

@@ -43,6 +43,8 @@ enum UserEvent {
     Ipc(String),
     /// The editor's address changed (a session started its server, or another took over).
     Load(String),
+    /// The window went out of sight (true) or came back into it.
+    Covered(bool),
 }
 
 fn main() {
@@ -133,9 +135,39 @@ fn main() {
         });
     }
 
+    // Tells the page when nobody can see it, so its animations stop drawing.
+    #[cfg(windows)]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        let (hwnd, watch) = (window.hwnd(), proxy.clone());
+        thread::spawn(move || {
+            let mut last = false;
+            loop {
+                thread::sleep(Duration::from_millis(700));
+                let now = is_covered(hwnd as isize);
+                if now != last {
+                    last = now;
+                    if watch.send_event(UserEvent::Covered(now)).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+    }
+    let mut covered = false;
+
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         match event {
+            Event::UserEvent(UserEvent::Covered(now)) => {
+                covered = now;
+                tell_covered(&webview, covered);
+            }
+            // Brought to the front: move again at once, not at the next look.
+            Event::WindowEvent { event: WindowEvent::Focused(true), .. } if covered => {
+                covered = false;
+                tell_covered(&webview, covered);
+            }
             Event::UserEvent(UserEvent::Load(url)) => {
                 if url != current || !reachable(&current) {
                     current = url.clone();
@@ -165,6 +197,8 @@ fn main() {
                         let _ = fs::write(data.join("theme"), if light { "light" } else { "dark" });
                     }
                 }
+                // A page that just loaded doesn't know yet.
+                "covered?" => tell_covered(&webview, covered),
                 "top:on" => window.set_always_on_top(true),
                 "top:off" => window.set_always_on_top(false),
                 "refocus" => {
@@ -185,6 +219,70 @@ fn main() {
             _ => {}
         }
     });
+}
+
+fn tell_covered(webview: &wry::WebView, covered: bool) {
+    let _ = webview.evaluate_script(&format!("window.afCovered && afCovered({covered})"));
+}
+
+/// Left, top, right and bottom, in pixels.
+type Rect = (i32, i32, i32, i32);
+
+/// What is left of `rect` once `over` lies on it.
+fn uncovered(rect: Rect, over: Rect) -> Vec<Rect> {
+    let (l, t, r, b) = (rect.0.max(over.0), rect.1.max(over.1), rect.2.min(over.2), rect.3.min(over.3));
+    if l >= r || t >= b {
+        return vec![rect];
+    }
+    [(rect.0, rect.1, rect.2, t), (rect.0, b, rect.2, rect.3), (rect.0, t, l, b), (r, t, rect.2, b)]
+        .into_iter()
+        .filter(|p| p.0 < p.2 && p.1 < p.3)
+        .collect()
+}
+
+/// Whether nobody can see the window: it is minimized, on another virtual desktop, or the
+/// windows over it hide all of it. WebView2 keeps drawing in all three. Windows that may be
+/// see-through don't count as hiding it.
+#[cfg(windows)]
+fn is_covered(hwnd: isize) -> bool {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindow, GetWindowLongPtrW, IsIconic, IsWindowVisible, GWL_EXSTYLE, GW_HWNDPREV, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    };
+    let cloaked = |h: HWND| {
+        let mut on = 0u32;
+        unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&mut on as *mut u32).cast(), 4) }.is_ok() && on != 0
+    };
+    let frame = |h: HWND| {
+        let mut r = RECT::default();
+        let size = std::mem::size_of::<RECT>() as u32;
+        unsafe { DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, (&mut r as *mut RECT).cast(), size) }.ok()?;
+        Some((r.left, r.top, r.right, r.bottom))
+    };
+    let me = HWND(hwnd as *mut core::ffi::c_void);
+    if unsafe { IsIconic(me) }.as_bool() || cloaked(me) {
+        return true;
+    }
+    let Some(mine) = frame(me) else { return false };
+    let mut left = vec![mine];
+    let mut at = me;
+    // The order can change while it is read, so the walk up has an end.
+    for _ in 0..2000 {
+        let Ok(above) = (unsafe { GetWindow(at, GW_HWNDPREV) }) else { break };
+        at = above;
+        let see_through = (WS_EX_LAYERED | WS_EX_TRANSPARENT).0 as isize;
+        let solid = unsafe { IsWindowVisible(at).as_bool() && !IsIconic(at).as_bool() && GetWindowLongPtrW(at, GWL_EXSTYLE) & see_through == 0 };
+        if !solid || cloaked(at) {
+            continue;
+        }
+        let Some(over) = frame(at) else { continue };
+        left = left.into_iter().flat_map(|r| uncovered(r, over)).collect();
+        if left.is_empty() {
+            return true;
+        }
+    }
+    false
 }
 
 /// Another Agent Flow is open: bring it forward instead of opening a second.
@@ -454,3 +552,32 @@ code{font:12.5px/1.4 "Cascadia Code",Consolas,monospace;color:light-dark(#1f1e1d
 <main><b>No active session</b><div class="hint">Run <code>/agent-flow</code> in a coding agent or start the local server with <code>node cli/af.mjs open</code>. Connects automatically.</div></main>
 <script>document.getElementById('bar').addEventListener('mousedown', e => { if (e.target.id === 'bar') ipc.postMessage('drag') })</script>
 </body></html>"#;
+
+#[cfg(test)]
+mod tests {
+    use super::{uncovered, Rect};
+
+    /// Every way two rectangles can lie on a small grid, against counting the squares left.
+    #[test]
+    fn uncovered_leaves_exactly_what_is_not_hidden() {
+        let has = |r: &Rect, x: i32, y: i32| r.0 <= x && x < r.2 && r.1 <= y && y < r.3;
+        let rect = (2, 2, 5, 5);
+        for l in 0..7 {
+            for t in 0..7 {
+                for r in l..8 {
+                    for b in t..8 {
+                        let over = (l, t, r, b);
+                        let left = uncovered(rect, over);
+                        for x in 0..8 {
+                            for y in 0..8 {
+                                let want = has(&rect, x, y) && !has(&over, x, y);
+                                let got = left.iter().filter(|p| has(p, x, y)).count();
+                                assert_eq!(got, want as usize, "{over:?} at {x},{y}: {left:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
