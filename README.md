@@ -17,6 +17,21 @@ A local node-based workflow editor for multi-agent coding sessions. Works with *
 - **Dictation:** The mic beside Send turns speech into text on your own computer (Whisper large-v3-turbo; the graphics card when it can). Set it up once with `node cli/af.mjs dictation setup`.
 - **Structured handoffs:** Wires support conditions (`if PASS`, `if FAIL`, custom text), loop limits (`--max`, `--on-limit`), agent-to-agent follow-up questions, and tailored handoffs (enabled by default in **Settings → General**).
 
+## Benchmark
+
+The task was to write a URL parser in plain JavaScript that behaves exactly like Node 24's built-in `URL`. Each result was graded on 6,668 generated cases that the agents never saw. Every run used Antigravity with Gemini 4 Neon (Medium) for all agents, on 21 December 2026.
+
+| Run | Score | Cases passed | Time | Cost at API prices | Agent sessions |
+|---|---|---|---|---|---|
+| Agent Flow, **Auto** | 99.3 | 6,664 | 19 min | $5.97 | 6 |
+| Agent Flow, **Thorough** | 100 | 6,668 | 43 min | $16.75 | 23 |
+| Antigravity `/swarm` | 99.3 | 6,664 | 18 min | $9.46 | 7 |
+
+- **Auto and `/swarm` tied on quality.** Auto cost 37% less and took about a minute and a half longer.
+- **Thorough was the only run with every case right,** at 2.8 times Auto's cost and 2.2 times its time. The four cases the others missed are URLs such as `file:/C:x/%2e.`, where Node differs from the URL Standard. The task named Node as the reference; the other two gave the standard's answer.
+- **This is Auto's second run.** The first, on v0.1.30, got the same score but took 65 minutes and $15.06, mostly because two replies ran past the model's output limit. v0.1.31 changed Auto's rules to prevent that, and the table shows the rerun on the same task. Thorough ran on v0.1.30.
+- **Read it as one example.** It is our own test, with one task and one counted run each, so small differences may be chance. **Max** and a single agent with no workflow were not run on it. Costs are estimates from Agent HUD; on a plan, a run uses your limits instead.
+
 ## Quick start
 
 ### 1. Install skills and MCP server across local coding agents
