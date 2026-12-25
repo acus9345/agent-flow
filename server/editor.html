@@ -4194,6 +4194,12 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && convoOn &&
 const TRASH_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M2.8 4.4h10.4M6 4.4V3.1c0-.5.4-.9.9-.9h2.2c.5 0 .9.4.9.9v1.3M11.8 4.4l-.6 8.2c-.1.7-.6 1.2-1.3 1.2H6.1c-.7 0-1.2-.5-1.3-1.2l-.6-8.2M6.6 7.1v4M9.4 7.1v4"/></svg>'
 const deletedChats = new Map()
 function chatName(s) { return typedIn(s) || folderOf(s) }
+// The Claude app can give a chat a new id when it is compacted: the ids the same chat had after this one.
+function laterIds(id) {
+  const now = (S && S.replaced) || {}, out = []
+  for (let to = now[id]; typeof to === 'string' && to && to !== id && !out.includes(to); to = now[to]) out.push(to)
+  return out
+}
 function chatList() {
   const v = S && S.viewing
   const claimed = (S && S.chats) || {}
@@ -4234,7 +4240,7 @@ function chatList() {
     if (cAt <= 0) continue
     byId.set(id, { id, label: '', cwd: '', claimed: cAt, isCli: false, offline: true })
   }
-  return [...byId.values()]
+  const kept = [...byId.values()]
     .filter(s => {
       if (!s || !s.id) return false
       const cAt = claimedAt(s)
@@ -4244,21 +4250,32 @@ function chatList() {
       if (dAt > 0 && cAt <= dAt) return false
       return true
     })
+  // One row per chat, under its newest id. An old id open in a terminal is a chat of its own.
+  const ids = new Set(kept.map(s => s.id))
+  return kept
+    .filter(s => (!s.offline && s.isCli) || !laterIds(s.id).some(id => ids.has(id)))
     .sort((a, b) => claimedAt(b) - claimedAt(a) || (b.id === v ? 1 : 0) - (a.id === v ? 1 : 0))
 }
 async function deleteChat(s) {
   const name = chatName(s)
   if (!(await ask({ title: `Delete "${name}"?`, text: 'Removes this chat and its saved workflow from the sidebar.', ok: 'Delete', danger: true }))) return
-  deletedChats.set(s.id, Date.now())
-  chosen.delete(s.id)
-  saveChosen()
+  // Its older ids go too, or they would be listed again.
+  const listed = new Set(chatList().map(c => c.id))
+  const known = id => Boolean(S && ((S.chats && S.chats[id]) || (S.savedChats && S.savedChats[id])))
+  const older = Object.keys((S && S.replaced) || {}).filter(id => !listed.has(id) && known(id) && laterIds(id).includes(s.id))
   if (convoOn && S && S.viewing === s.id) closeConvo()
-  send({ op: 'delete-chat', session: s.id })
+  for (const id of [...older, s.id]) {
+    deletedChats.set(id, Date.now())
+    chosen.delete(id)
+    send({ op: 'delete-chat', session: id })
+  }
+  saveChosen()
   el('chatList').dataset.key = ''
   renderChats()
   toast(`Deleted "${name}"`)
 }
 let shownChat = null
+let movedFrom = ''
 // Selection the user actually clicked (the server's iewing can lag behind).
 let selChat = (() => { try { return localStorage.getItem('agy-sel') || null } catch { return null } })()
 let switchFitRaf = 0
@@ -4307,6 +4324,12 @@ function renderChats() {
       ? `Separate headless ${curSess.model} CLI run (type in ${curSess.model} directly to use that chat's history)`
       : 'Task, e.g. add a --verbose flag'
   const list = el('chatList'), chats = chatList()
+  // The chat shown went on under a new id: show that one, asking once each time.
+  if (chats.some(c => c.id === v)) movedFrom = ''
+  else if (v && v !== movedFrom) {
+    const to = laterIds(v).reverse().find(id => chats.some(c => c.id === id))
+    if (to) { movedFrom = v; send({ op: 'view', session: to }) }
+  }
   const key = chats.map(s => s.id + ':' + chatName(s) + ':' + (s.offline ? '0' : '1') + ':' + (s.isCli ? 'c' : 'g')).join('|') + '/' + v
   if (list.dataset.key === key) return
   list.dataset.key = key

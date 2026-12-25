@@ -67,6 +67,8 @@ const STORE_TOKEN = 'editor-token'
 const STORE_CHATS = 'chats'
 const STORE_SAVED_CHATS = 'savedChats'
 const STORE_VIEWING = 'viewing'
+// Old chat ids by the id the same chat has now: { [old]: newest }.
+const STORE_REPLACED = 'replacedChats'
 const STORE_SPLIT = 'flow-split'
 /** The mode last picked (Auto or Workflow): a chat with no workflow of its own yet starts in it. */
 const STORE_AUTO = 'auto-default'
@@ -116,10 +118,12 @@ let isPushAgain = false
 // Every session with this mod checks in with the one editor server, hosted by
 // whichever session started it: `link` is that server while it answers.
 const CHECK_IN_MS = 1_500
+// Check-ins that wait for the Claude app to write a chat's new id to its record (about a minute).
+const RETIRE_TRIES = 40
 // Raise it whenever the server or the ops change: a session running newer code
 // takes the editor over from one that runs older code (only the session that
 // edits the mod reloads it; the others keep the code they started with).
-const HOST_VERSION = 31
+const HOST_VERSION = 32
 let isTakingOver = false
 // A claim to start the server holds this long: a server waits 3 s for the port
 // before it takes the next one, and the other sessions must find it after that.
@@ -143,6 +147,10 @@ let lastTyped = { text: '', at: 0 }
 const INSTANCE = Math.random().toString(36).slice(2)
 // When /agent-flow was last typed here: the editor switches its runs to this chat.
 let claimedAt = 0
+// The id whose older ids are noted (or being noted), and the check-ins that tried it for an id.
+let retiredFor = ''
+let retireId = ''
+let retireTries = 0
 // The main agent's model for the run going on here, when the run chose one.
 let runModel = ''
 // And its effort; a main-agent step's own effort wins while that step runs.
@@ -302,11 +310,27 @@ function remember(before: Flow, key: string): void {
  */
 async function inheritFromAncestor($: $, id: string): Promise<void> {
   if (id === '' || isRecord(await $.store.get(`flow:${id}`).catch(() => undefined))) return
-  const path = (await within($, () => $.session.info(), undefined))?.transcriptPath ?? ''
-  if (path === '') return
-  const head: unknown = await $.fs.read(path, { offset: 0, length: 262_144 }).catch(() => '')
-  if (typeof head !== 'string') return
+  // The nearest copy first.
+  for (const from of (await ancestorsOf($, id)).reverse()) {
+    const flow = await $.store.get(`flow:${from}`).catch(() => undefined)
+    if (!isRecord(flow)) continue
+    const [chats, shown] = await Promise.all([$.store.get(STORE_CHATS), $.store.get(STORE_VIEWING)].map(p => p.catch(() => undefined)))
+    await Promise.all([
+      $.store.set(`flow:${id}`, flow),
+      isRecord(chats) && typeof chats[from] === 'number' ? $.store.set(STORE_CHATS, { ...chats, [id]: chats[from] }) : undefined,
+      shown === from ? $.store.set(STORE_VIEWING, id) : undefined,
+    ]).catch(() => undefined)
+    return
+  }
+}
+
+/** The chats this one was copied from, oldest first, from its transcript. */
+async function ancestorsOf($: $, id: string): Promise<string[]> {
   const ancestors: string[] = []
+  const path = (await within($, () => $.session.info(), undefined))?.transcriptPath ?? ''
+  if (path === '') return ancestors
+  const head: unknown = await $.fs.read(path, { offset: 0, length: 262_144 }).catch(() => '')
+  if (typeof head !== 'string') return ancestors
   for (const line of head.split('\n')) {
     if (!line.includes('"derived-from"')) continue
     try {
@@ -320,18 +344,84 @@ async function inheritFromAncestor($: $, id: string): Promise<void> {
       // The read can cut the last line.
     }
   }
-  // The nearest copy first.
-  for (const from of ancestors.reverse()) {
-    const flow = await $.store.get(`flow:${from}`).catch(() => undefined)
-    if (!isRecord(flow)) continue
-    const [chats, shown] = await Promise.all([$.store.get(STORE_CHATS), $.store.get(STORE_VIEWING)].map(p => p.catch(() => undefined)))
-    await Promise.all([
-      $.store.set(`flow:${id}`, flow),
-      isRecord(chats) && typeof chats[from] === 'number' ? $.store.set(STORE_CHATS, { ...chats, [id]: chats[from] }) : undefined,
-      shown === from ? $.store.set(STORE_VIEWING, id) : undefined,
-    ]).catch(() => undefined)
-    return
+  return ancestors
+}
+
+/**
+ * The ids this same chat had before in the Claude app, which can give a chat a new one when it is
+ * compacted: from the app's record of the chat. None outside the app; undefined while the record
+ * does not name this id yet.
+ */
+async function priorIds($: $, id: string): Promise<string[] | undefined> {
+  // Literal names: the engine lists the variables a module reads.
+  const vars = await Promise.all(
+    [
+      $.env.get('CLAUDE_CODE_HOST_SESSION_ID'),
+      $.env.get('CLAUDE_CODE_ACCOUNT_UUID'),
+      $.env.get('CLAUDE_CODE_ORGANIZATION_UUID'),
+      $.env.get('LOCALAPPDATA'),
+      $.env.get('APPDATA'),
+      $.env.get('HOME'),
+    ].map(v => v.catch(() => undefined)),
+  )
+  const [host = '', account = '', org = '', local = '', roaming = '', home = ''] = vars.map(v => (v || '').replace(/\\/g, '/'))
+  if (!/^local_[\w-]+$/.test(host) || !/^[\w-]+$/.test(account) || !/^[\w-]+$/.test(org)) return []
+  const roots: string[] = []
+  if (local !== '') for (const e of await $.fs.list(`${local}/Claude-Data`).catch(() => [])) if (e.kind === 'dir') roots.push(`${local}/Claude-Data/${e.name}`)
+  if (roaming !== '') roots.push(`${roaming}/Claude`)
+  if (home !== '') roots.push(`${home}/Library/Application Support/Claude`, `${home}/.config/Claude`)
+  for (const root of roots) {
+    const text = await $.fs.read(`${root}/claude-code-sessions/${account}/${org}/${host}.json`).catch(() => undefined)
+    if (typeof text !== 'string') continue
+    try {
+      const record: unknown = JSON.parse(text.replace(/^\uFEFF/, ''))
+      if (!isRecord(record) || record.cliSessionId !== id) return undefined
+      return Array.isArray(record.priorCliSessionIds) ? record.priorCliSessionIds.filter((p): p is string => typeof p === 'string' && p !== id) : []
+    } catch {
+      // The app is writing it.
+      return undefined
+    }
   }
+  return []
+}
+
+/**
+ * Notes which older ids are this same chat, so the chat list shows it once. An id counts when the
+ * app says the chat had it and the transcript says it was copied from it: a fork keeps its parent
+ * listed, and a cleared chat keeps the workflow it had before.
+ */
+async function retireOldIds($: $): Promise<void> {
+  const id = sessionId
+  if (id === '' || claimedAt <= 0 || retiredFor === id) return
+  if (retireId !== id) {
+    retireId = id
+    retireTries = 0
+  }
+  retiredFor = id
+  const isNoted = await noteOldIds($, id).catch(() => false)
+  retireTries += 1
+  // Not known yet, or the store was busy: a later check-in tries again.
+  if (!isNoted && retireTries < RETIRE_TRIES && retiredFor === id) retiredFor = ''
+}
+
+/** One try at it; false when something it needs could not be read or written yet. */
+async function noteOldIds($: $, id: string): Promise<boolean> {
+  const prior = await priorIds($, id)
+  if (prior === undefined) return false
+  const copied = prior.length === 0 ? [] : await ancestorsOf($, id)
+  const old = prior.filter(p => copied.includes(p))
+  // Chats that start together write this too: only onto what was read.
+  const held = await $.store.get(STORE_REPLACED, { isVersioned: true })
+  const now = isRecord(held.value) ? held.value : {}
+  // The app names older ids but the transcript no copies: it was cleared, or could not be read.
+  const isDone = prior.length === 0 || copied.length > 0
+  if (!(id in now) && old.every(o => now[o] === id)) return isDone
+  // A chat that went back to an id it had before is on that id again.
+  const next: Record<string, unknown> = { ...now, ...Object.fromEntries(old.map(o => [o, id])) }
+  delete next[id]
+  if (!(await $.store.set(STORE_REPLACED, next, { ifVersion: held.version })).isSet) return false
+  void pushState($)
+  return isDone
 }
 
 /** A chat's workflow: its own steps with the shared squads; a chat that has none starts on an empty canvas. */
@@ -993,12 +1083,13 @@ async function editorState($: $) {
   for (const n of flow.nodes) {
     view[n.id] = { number: number.get(n.id) ?? null, who: whoLabel(n, flow), tags: nodeTags(n).join(' · '), fill: fillOf(n) }
   }
-  const [run, designing, notice, storedChats, storedSavedChats] = await Promise.all([
+  const [run, designing, notice, storedChats, storedSavedChats, storedReplaced] = await Promise.all([
     viewedRun($),
     read($, designingAtom),
     read($, noticeAtom),
     $.store.get(STORE_CHATS).catch(() => undefined),
     $.store.get(STORE_SAVED_CHATS).catch(() => undefined),
+    $.store.get(STORE_REPLACED).catch(() => undefined),
   ])
   return {
     flow,
@@ -1007,6 +1098,7 @@ async function editorState($: $) {
     chats: isRecord(storedChats) ? storedChats : {},
     savedChats: isRecord(storedSavedChats) ? storedSavedChats : {},
     removedChats: Object.fromEntries(removedChats),
+    replaced: isRecord(storedReplaced) ? storedReplaced : {},
     convo: convo === undefined ? null : { chat: convo.chat, items: convoItems(convo), hasMore: convo.start > 0, note: convo.note },
     run,
     designing,
@@ -1169,6 +1261,7 @@ async function checkIn($: $): Promise<boolean> {
         await $.store.set(STORE_SAVED_CHATS, nextSaved).catch(() => undefined)
       }
     }
+    void retireOldIds($).catch(() => undefined)
     lastHello = { id: sessionId, label, model, cwd, active: lastTyped.at, claimed: claimedAt, client: sessionClient, isCli: sessionIsCli }
     const answer = await post($, to, '/api/hello', lastHello)
     // Another session hosts the editor with older code: take it over, so the editor

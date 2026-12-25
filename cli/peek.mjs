@@ -62,7 +62,7 @@ function storeData() {
       if (typeof v === 'string') try { v = JSON.parse(v) } catch {}
       return v && typeof v === 'object' && 'value' in v ? v.value : v
     }
-    return { saved: get('savedChats') || {}, transcripts: get('transcripts') || {} }
+    return { saved: get('savedChats') || {}, transcripts: get('transcripts') || {}, replaced: get('replacedChats') || {} }
   } catch {
     return {}
   }
@@ -74,7 +74,7 @@ function mtime(p) {
 
 /** Every chat worth listing: the ones Agent Flow knows, and transcripts touched this week. */
 export function peekChats() {
-  const { saved = {}, transcripts = {} } = storeData()
+  const { saved = {}, transcripts = {}, replaced = {} } = storeData()
   const byId = new Map()
   const add = (id, path, extra = {}) => {
     if (!id || !path || !existsSync(path)) return
@@ -122,6 +122,11 @@ export function peekChats() {
     } catch {}
     if (c.label) continue
     try { c.label = titleFrom(peekItems(headLines(c.path))) } catch {}
+  }
+  // A chat the Claude app gave a new id: its older ids stay readable by id, and are not listed.
+  for (const c of byId.values()) {
+    const newer = byId.get(replaced[c.id])
+    if (newer && newer !== c && newer.active >= c.active) c.isOld = true
   }
   return [...byId.values()]
 }

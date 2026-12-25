@@ -258,6 +258,10 @@ const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = prompt
   assert.ok(String(findChat('VPS', chats)).includes('matches 2 chats'), 'ambiguous title asks for more')
   assert.ok(String(findChat('nothing here', chats)).startsWith('No chat matches'))
   assert.ok(renderChatList(chats).indexOf('cccccccc') < renderChatList(chats).indexOf('aaaaaaaa'), 'newest first')
+  const compacted = [...chats, { id: 'dddddddd-4444', label: 'Port dsh-pilot', model: 'Claude Code', active: 1, path: 'd', isOld: true }]
+  assert.ok(!renderChatList(compacted).includes('dddddddd'), 'an older id of a listed chat is not listed')
+  assert.equal(findChat('port dsh', compacted).id, 'cccccccc-3333', 'nor does it make a title ambiguous')
+  assert.equal(findChat('dddddd', compacted).id, 'dddddddd-4444', 'and it can still be read by id')
   const lines = [
     JSON.stringify({ type: 'user', timestamp: '2026-12-09T10:00:00Z', message: { role: 'user', content: 'Fix the login bug' } }),
     JSON.stringify({ type: 'assistant', timestamp: '2026-12-09T10:01:00Z', message: { role: 'assistant', content: [{ type: 'text', text: 'Found it in auth.ts.' }] } }),
@@ -682,6 +686,37 @@ const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = prompt
     }
     console.log(`PASS 20: dictation route on ${kinds.join(', ')} servers (fake worker, respawn, setup, exit with server)`)
   }
+}
+
+// 21. A chat the Claude app gave new ids when it was compacted is one row in the chat list
+{
+  const html = fs.readFileSync(path.join(ROOT, 'server', 'editor.html'), 'utf8')
+  const src = html.slice(html.indexOf('function laterIds('), html.indexOf('async function deleteChat('))
+  const rows = S => new Function('S', 'deletedChats', src + '; return chatList().map(c => c.id)')(S, new Map()).sort()
+  const saved = id => ({ id, label: 'Water shader', claimed: 5, client: 'claude-desktop' })
+  const S = {
+    viewing: 'c',
+    chats: { a: 5, b: 5, c: 5, fork: 5 },
+    savedChats: { a: saved('a'), b: saved('b'), c: saved('c'), fork: saved('fork') },
+    sessions: [{ ...saved('c'), isCli: false }],
+    replaced: { a: 'c', b: 'c' },
+  }
+  assert.deepEqual(rows(S), ['c', 'fork'], 'only its newest id is listed, and a fork stays')
+  assert.deepEqual(rows({ ...S, replaced: { a: 'b', b: 'c' } }), ['c', 'fork'], 'ids replaced one after another')
+  assert.deepEqual(rows({ ...S, chats: { a: 5, b: 5 }, savedChats: { a: saved('a'), b: saved('b') }, sessions: [], replaced: { a: 'b', b: 'c' } }), ['b'], 'the newest listed one stays when the last is not in the list')
+  assert.deepEqual(rows({ ...S, sessions: [...S.sessions, { ...saved('a'), isCli: true }] }), ['a', 'c', 'fork'], 'an older id open in a terminal is its own chat')
+  assert.ok(Array.isArray(rows({ ...S, replaced: { a: 'c', c: 'a' } })), 'a loop in the notes ends')
+  assert.deepEqual(rows({ ...S, replaced: undefined }), ['a', 'b', 'c', 'fork'], 'an older host sends no such note')
+  const move = /  if \(chats\.some\(c => c\.id === v\)\) movedFrom = ''[\s\S]*?\n  }\n/.exec(html)[0]
+  const sent = []
+  const page = new Function('S', 'deletedChats', 'send', src + "; let movedFrom = ''; return () => { const v = S.viewing, chats = chatList(); " + move + ' }')
+  const shown = { ...S, viewing: 'a' }
+  const draw = page(shown, new Map(), op => sent.push(op.session))
+  draw(); draw()
+  assert.deepEqual(sent, ['c'], 'an old id shown moves to the newest, asked once')
+  shown.viewing = 'c'; draw(); shown.viewing = 'a'; draw()
+  assert.deepEqual(sent, ['c', 'c'], 'and again when an old id is shown later')
+  console.log('PASS 21: a compacted chat is listed once')
 }
 
 console.log('\nALL COLLABORATION TESTS PASSED')

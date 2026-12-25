@@ -5,7 +5,7 @@
 import { itemsFrom, slim, type ConvoItem } from './transcript.ts'
 
 /** A chat an agent can peek at. */
-export type PeekChat = { id: string; label: string; model: string; active: number; path: string }
+export type PeekChat = { id: string; label: string; model: string; active: number; path: string; isOld?: boolean }
 
 const ITEM_MAX = 700
 
@@ -57,7 +57,9 @@ export function renderPeek(chat: PeekChat, items: readonly ConvoItem[], last = 2
 /** The chat list a peek with no chat gives. */
 export function renderChatList(chats: readonly PeekChat[]): string {
   if (chats.length === 0) return 'No chats found.'
-  const rows = [...chats]
+  const rows = chats
+    // An older id of a chat that is listed under its newest one.
+    .filter(c => c.isOld !== true)
     .sort((a, b) => b.active - a.active)
     .map(c => `- ${c.id.slice(0, 8)}  ${c.label || '(no title)'}${c.model ? ` (${c.model})` : ''}${c.active ? `, ${when(c.active)} UTC` : ''}`)
   return `Chats (newest first). Peek at one by id, id prefix or part of its title:\n${rows.join('\n')}`
@@ -70,7 +72,7 @@ export function findChat(ref: string, chats: readonly PeekChat[]): PeekChat | st
   const exact = chats.find(c => c.id.toLowerCase() === r)
   if (exact) return exact
   const byPrefix = r.length >= 6 ? chats.filter(c => c.id.toLowerCase().startsWith(r)) : []
-  const byLabel = chats.filter(c => c.label.toLowerCase().includes(r))
+  const byLabel = chats.filter(c => c.isOld !== true && c.label.toLowerCase().includes(r))
   const hits = byPrefix.length > 0 ? byPrefix : byLabel
   const sameTitle = hits.filter(c => c.label.toLowerCase() === r)
   if (sameTitle.length === 1) return sameTitle[0]!

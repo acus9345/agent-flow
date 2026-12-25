@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.1.34] - 2026-12-25
+
+- Fixed: a chat could show up several times in the chat list after it was compacted. The Claude desktop app can give a compacted chat a new id, and each one stayed in the list as a chat of its own. The chat is now listed once, under its newest id, and the editor moves to that id if it was showing an older one. A fork is still listed beside the chat it came from. Older copies already in the list go away once their chat is open in the app. `flow_peek` and `af peek` list such a chat once too, and still read an older id when you name it.
+
 ## [0.1.33] - 2026-12-23
 
 - Fixed: while a step was running, the desktop window used about half of one CPU core, even with other windows covering it. The step's glow and the moving wire were redrawn at the screen's full rate, 165 times a second on the PC where this was measured. They now move 12 times a second and stop while the window is covered or minimized. Measured with one running step and a moving wire: 45% of a core before, 6% now, and under 1% while covered. In a browser tab, too, they are slower and stop while the tab is hidden.

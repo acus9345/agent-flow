@@ -608,6 +608,7 @@ function buildState() {
     savedChats,
     sessions,
     removedChats: [],
+    replaced: store.replacedChats && typeof store.replacedChats === 'object' ? store.replacedChats : {},
     convo: openConvoChat
       ? (() => {
           const fromDisk = readTranscriptItems(openConvoChat)
