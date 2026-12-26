@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { spawn, spawnSync } from 'node:child_process'
+import { readStoreFile, writeStoreFile } from '../hooks/store-file.mjs'
 
 process.removeAllListeners('warning')
 const { joinShared, ordered, preloadSkillsOn, whenWords, runnerOf, stepNumbers, teamOf, templateList } = await import('../hooks/flow.ts')

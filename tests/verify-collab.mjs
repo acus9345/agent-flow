@@ -791,6 +791,52 @@ const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = prompt
   console.log('PASS 23: the standalone server survives a request for //')
 }
 
+// 25. The MCP server reads the store and keeps its chat there
+{
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'af-mcp-'))
+  const { createServer } = await import('node:http')
+  const { spawn } = await import('node:child_process')
+  // Stands in for the editor server, so the MCP server starts none of its own.
+  const editor = createServer((req, res) => { req.resume(); res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}') })
+  await new Promise(resolve => editor.listen(0, '127.0.0.1', resolve))
+  const file = path.join(home, '.agent-flow', 'store.json')
+  fs.mkdirSync(path.dirname(file))
+  fs.writeFileSync(file, JSON.stringify({ 'editor-port': editor.address().port, 'editor-token': 't'.repeat(48), 'flow:mine': { nodes: [{ id: 'n1', type: 'agent', title: 'Only in the store', x: 0, y: 0 }], edges: [] } }))
+  // From a copy: `live.json` next to the server would name the real editor.
+  const mod = path.join(home, 'mod')
+  for (const d of ['cli', 'hooks', 'server', 'guard']) fs.cpSync(path.join(ROOT, d), path.join(mod, d), { recursive: true, filter: f => path.basename(f) !== 'live.json' })
+  fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(mod, 'package.json'))
+  const mcp = spawn(process.execPath, [path.join(mod, 'server', 'mcp-server.mjs')], { env: isolatedEnv(home), stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+  const answers = new Map()
+  let text = ''
+  mcp.stdout.on('data', d => {
+    text += d
+    for (let at; (at = text.indexOf('\n')) !== -1; text = text.slice(at + 1)) {
+      try { const m = JSON.parse(text.slice(0, at)); answers.set(m.id, m) } catch {}
+    }
+  })
+  const ask = async (id, method, params) => {
+    mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+    for (let i = 0; i < 150 && !answers.has(id); i += 1) await new Promise(r => setTimeout(r, 100))
+    return JSON.stringify(answers.get(id) ?? 'no answer')
+  }
+  try {
+    await ask(1, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'codex' } })
+    assert.match(await ask(2, 'tools/call', { name: 'flow_show', arguments: { chat: 'mine', json: true } }), /Only in the store/)
+    assert.match(await ask(3, 'tools/call', { name: 'flow_open', arguments: { chat: 'new-chat', openWindow: false } }), /Session registered/)
+    const store = JSON.parse(fs.readFileSync(file, 'utf8'))
+    assert.equal(store.mcpSessions['new-chat'].client, 'codex', 'the chat is saved')
+    assert.equal(store['flow:mine'].nodes.length, 1, 'and the workflows are kept')
+  } finally {
+    const gone = new Promise(resolve => mcp.on('exit', resolve))
+    if (mcp.exitCode === null) { mcp.kill(); await gone }
+    editor.closeAllConnections()
+    await new Promise(resolve => editor.close(resolve))
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+  console.log('PASS 25: the MCP server reads and saves the store')
+}
+
 // 24. A prompt reaches an agent installed as a .cmd shim whole (Windows)
 if (process.platform === 'win32') {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'af shims '))
