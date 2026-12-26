@@ -33,7 +33,7 @@ type Pushed = { flow: { nodes: { id: string; model: string; prompt: string }[]; 
  */
 function engine(
   on: On,
-  options: { stored?: Record<string, unknown>; editorLines?: unknown[]; inbox?: unknown[]; otherHost?: boolean; hostVersion?: number; rustServer?: boolean } = {},
+  options: { stored?: Record<string, unknown>; editorLines?: unknown[]; inbox?: unknown[]; otherHost?: boolean; hostVersion?: number; rustServer?: boolean; staysUp?: boolean } = {},
 ) {
   const delivered: Record<string, unknown>[] = []
   const quits: string[] = []
@@ -90,6 +90,8 @@ function engine(
     for (const line of [{ type: 'listening', port: 4747 }, ...(options.editorLines ?? [])]) {
       yield { stream: 'stdout' as const, text: `${JSON.stringify(line)}\n` }
     }
+    // The server runs on, so this chat keeps hosting the editor.
+    if (options.staysUp === true) await new Promise(() => {})
     return { value: { code: 0, signal: null } }
   })
   return { agents, prompts, pushes, spawns, clock, delivered, quits }
@@ -154,48 +156,73 @@ test('a model list saved before an update gets the current Claude labels', async
   expect(list.map(m => m.label)).toEqual(['Opus 5.6', 'Pinned', 'Opus'])
 })
 
-/** The Claude app's record of this chat, and its transcript's note of the chats it was copied from. */
-function claudeApp(on: On, record: () => unknown, copiedFrom: { id: string; via: string }[]) {
-  const env: Record<string, string> = {
-    CLAUDE_CODE_HOST_SESSION_ID: 'local_1',
-    CLAUDE_CODE_ACCOUNT_UUID: 'acct',
-    CLAUDE_CODE_ORGANIZATION_UUID: 'org',
-    LOCALAPPDATA: 'C:\\Local',
-  }
+type AppChat = { cliSessionId: string; priorCliSessionIds?: string[] }
+
+/**
+ * The Claude app's records of its chats (a string stands for a file being written), and what each
+ * chat's transcript says it was copied from; with `otherHost`, another chat hosts the editor. Returns the files read and the folders listed, in order.
+ */
+function claudeApp(on: On, records: () => Record<string, AppChat | string>, copies: Record<string, { id: string; via: string }[]>, otherHost = false) {
+  const org = 'C:/Local/Claude-Data/claude_x/claude-code-sessions/acct/org'
+  const text = (r: AppChat | string) => (typeof r === 'string' ? r : `\uFEFF${JSON.stringify(r)}`)
   const slashed = (p: string) => p.replace(/\\/g, '/')
-  on('env.get', (_, e) => ({ value: env[e.name] }))
+  const entry = (name: string, kind: 'dir' | 'file', size = 0) => ({ name, kind, size, mtimeMs: 0, isLink: false })
+  const folders: Record<string, () => ReturnType<typeof entry>[]> = {
+    'C:/Local/Claude-Data': () => [entry('claude_x', 'dir')],
+    'C:/Local/Claude-Data/claude_x/claude-code-sessions': () => [entry('acct', 'dir')],
+    'C:/Local/Claude-Data/claude_x/claude-code-sessions/acct': () => [entry('org', 'dir'), entry('index.json', 'file')],
+    [org]: () => [...Object.entries(records()).map(([name, r]) => entry(`${name}.json`, 'file', text(r).length)), entry('deleted_local_9', 'file')],
+    'C:/projects': () => [entry('one', 'dir'), entry('two', 'dir')],
+  }
+  const transcript = (path: string) => /^C:\/projects\/(\w+)\/([\w-]+)\.jsonl$/.exec(path)
+  const copiesAt = (path: string) => {
+    const [, folder, id = ''] = transcript(path) ?? []
+    return folder === (id === 'this-session' ? 'one' : 'two') ? copies[id] : undefined
+  }
+  const reads: string[] = []
+  const lists: string[] = []
+  on('env.get', (_, e) => ({ value: e.name === 'LOCALAPPDATA' ? 'C:\\Local' : undefined }))
+  on('session.info', () => ({ value: { transcriptPath: 'C:/projects/one/this-session.jsonl' } as never }))
+  on('fs.exists', (_, e) => ({ value: copiesAt(slashed(e.path)) !== undefined }))
   on('fs.list', (_, e) => {
-    if (slashed(e.path) !== 'C:/Local/Claude-Data') throw new Error('no such folder')
-    return { value: [{ name: 'claude_x', kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false }] }
+    lists.push(slashed(e.path))
+    const folder = folders[slashed(e.path)]
+    if (folder === undefined) throw new Error('no such folder')
+    return { value: folder() }
   })
-  on('session.info', () => ({ value: { transcriptPath: 'C:/t/this-session.jsonl' } as never }))
   on('fs.read', (_, e) => {
     const path = slashed(e.path)
-    if (path === 'C:/t/this-session.jsonl') return { value: `${JSON.stringify({ type: 'derived-from', sessions: copiedFrom })}\n` }
-    if (path === 'C:/Local/Claude-Data/claude_x/claude-code-sessions/acct/org/local_1.json') {
-      const r = record()
-      return { value: typeof r === 'string' ? r : `\uFEFF${JSON.stringify(r)}` }
-    }
-    throw new Error('no such file')
+    if (otherHost && path.endsWith('/server/live.json')) return { value: JSON.stringify({ port: 4747, token: 'a'.repeat(48), pid: 1 }) }
+    const record = path.startsWith(`${org}/`) ? records()[path.slice(org.length + 1, -5)] : undefined
+    const copied = copiesAt(path)
+    if (record === undefined && copied === undefined) throw new Error('no such file')
+    reads.push(path)
+    return { value: record !== undefined ? text(record) : `${JSON.stringify({ type: 'derived-from', sessions: copied })}\n` }
   })
+  return { reads, lists }
 }
 type Listed = { chats: Record<string, number>; replaced: Record<string, string> }
+const ownFlow = () => {
+  const { squads: _s, memory: _m, tailorHandoff: _t, extraModels: _e, library: _l, ...own } = defaultFlow()
+  return own
+}
 
 test('a chat compacted under new ids replaces its older ids, not the chat it was forked from', async ($, on) => {
-  const { squads: _s, memory: _m, tailorHandoff: _t, extraModels: _e, library: _l, ...own } = defaultFlow()
-  const seen = engine(on, { stored: { 'flow:this-session': own, chats: { parent: 9, first: 5, second: 5, cleared: 5, 'this-session': 5 }, replacedChats: { first: 'second', other: 'other-now' } } })
-  claudeApp(on, () => ({ cliSessionId: 'this-session', priorCliSessionIds: ['first', 'cleared', 'second'] }), [
-    { id: 'parent', via: 'compact' },
-    { id: 'parent', via: 'fork' },
-    { id: 'first', via: 'compact' },
-    { id: 'cleared', via: 'clear' },
-    { id: 'second', via: 'compact' },
-    { id: 'second', via: 'fork' },
-  ])
+  const seen = engine(on, { staysUp: true, stored: { 'flow:this-session': ownFlow(), chats: { parent: 9, first: 5, second: 5, cleared: 5, 'this-session': 5 }, replacedChats: { first: 'second', other: 'other-now' } } })
+  claudeApp(on, () => ({ local_1: { cliSessionId: 'this-session', priorCliSessionIds: ['first', 'cleared', 'second'] } }), {
+    'this-session': [
+      { id: 'parent', via: 'compact' },
+      { id: 'parent', via: 'fork' },
+      { id: 'first', via: 'compact' },
+      { id: 'cleared', via: 'clear' },
+      { id: 'second', via: 'compact' },
+      { id: 'second', via: 'fork' },
+    ],
+  })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await seen.clock.settle()
-  // Noted on a check-in, then sent to the editor.
-  await seen.clock.advance(3_000)
+  // Noted by the host, then sent to the editor.
+  await seen.clock.advance(6_000)
 
   const last = seen.pushes.at(-1) as unknown as Listed
   expect(last.replaced).toEqual({ first: 'this-session', second: 'this-session', other: 'other-now' })
@@ -203,31 +230,88 @@ test('a chat compacted under new ids replaces its older ids, not the chat it was
   expect(Object.keys(last.chats).sort()).toEqual(['cleared', 'first', 'parent', 'second', 'this-session'])
 })
 
+test('older ids of chats that are closed or run older code are noted by the chat that hosts the editor', async ($, on) => {
+  const seen = engine(on, {
+    staysUp: true,
+    stored: {
+      'flow:this-session': ownFlow(),
+      chats: { 'roblox-1': 5, 'roblox-2': 5, 'roblox-now': 5, side: 5, 'pilot-now': 5, 'this-session': 5 },
+      // The server keeps saved chats of its own too, so an older id counts wherever it is listed from.
+      savedChats: { 'pilot-1': { id: 'pilot-1', claimed: 5 } },
+    },
+  })
+  const { reads } = claudeApp(
+    on,
+    () => ({
+      local_1: { cliSessionId: 'this-session' },
+      local_2: { cliSessionId: 'roblox-now', priorCliSessionIds: ['roblox-1', 'saved-by-server', 'roblox-2'] },
+      // A side chat forked from it is a chat of its own, and so is one whose id another chat had.
+      local_3: { cliSessionId: 'side', priorCliSessionIds: [] },
+      local_4: { cliSessionId: 'pilot-now', priorCliSessionIds: ['pilot-1', 'side'] },
+    }),
+    {
+      'roblox-now': [{ id: 'roblox-1', via: 'compact' }, { id: 'saved-by-server', via: 'compact' }, { id: 'roblox-2', via: 'compact' }],
+      side: [{ id: 'roblox-1', via: 'compact' }, { id: 'roblox-now', via: 'fork' }],
+      'pilot-now': [{ id: 'pilot-1', via: 'resume' }, { id: 'side', via: 'fork' }],
+    },
+  )
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await seen.clock.settle()
+  await seen.clock.advance(6_000)
+  expect((seen.pushes.at(-1) as unknown as Listed).replaced).toEqual({ 'roblox-1': 'roblox-now', 'saved-by-server': 'roblox-now', 'roblox-2': 'roblox-now', 'pilot-1': 'pilot-now' })
+  // A record that did not change is read once, and so is a transcript.
+  await seen.clock.advance(20_000)
+  const looked = reads.filter(p => !p.endsWith('/this-session.jsonl'))
+  expect(looked.length).toBe(6)
+  expect(new Set(looked).size).toBe(6)
+})
+
 test("a compacted chat waits for the Claude app's record to name its new id", async ($, on) => {
-  const { squads: _s, memory: _m, tailorHandoff: _t, extraModels: _e, library: _l, ...own } = defaultFlow()
-  let record: unknown = { cliSessionId: 'first', priorCliSessionIds: [] }
-  const seen = engine(on, { stored: { 'flow:this-session': own, chats: { first: 5, 'this-session': 5 } } })
-  claudeApp(on, () => record, [{ id: 'first', via: 'compact' }])
+  let record: AppChat | string = { cliSessionId: 'first', priorCliSessionIds: [] }
+  const seen = engine(on, { staysUp: true, stored: { 'flow:this-session': ownFlow(), chats: { first: 5, 'this-session': 5 } } })
+  claudeApp(on, () => ({ local_1: record }), { 'this-session': [{ id: 'first', via: 'compact' }] })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await seen.clock.settle()
   expect((seen.pushes.at(-1) as unknown as Listed).replaced).toEqual({})
   // Read while the app writes it.
   record = '{"cliSessionId":"this-ses'
-  await seen.clock.advance(5_000)
+  await seen.clock.advance(10_000)
   expect((seen.pushes.at(-1) as unknown as Listed).replaced).toEqual({})
   record = { cliSessionId: 'this-session', priorCliSessionIds: ['first'] }
-  await seen.clock.advance(5_000)
+  await seen.clock.advance(10_000)
   expect((seen.pushes.at(-1) as unknown as Listed).replaced).toEqual({ first: 'this-session' })
 })
 
-test('a chat that goes back to its first id is no longer noted as replaced', async ($, on) => {
-  const { squads: _s, memory: _m, tailorHandoff: _t, extraModels: _e, library: _l, ...own } = defaultFlow()
-  const seen = engine(on, { stored: { 'flow:this-session': own, chats: { later: 5, 'this-session': 5 }, replacedChats: { 'this-session': 'later', other: 'other-now' } } })
-  // The first id's transcript names no chat it was copied from.
-  claudeApp(on, () => ({ cliSessionId: 'this-session', priorCliSessionIds: ['later'] }), [])
+test('a chat whose transcript cannot be found is searched for again once a minute', async ($, on) => {
+  const copies: Record<string, { id: string; via: string }[]> = { 'this-session': [] }
+  const seen = engine(on, { staysUp: true, stored: { 'flow:this-session': ownFlow(), chats: { first: 5, now: 5, 'this-session': 5 } } })
+  const { lists } = claudeApp(on, () => ({ local_1: { cliSessionId: 'now', priorCliSessionIds: ['first'] } }), copies)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await seen.clock.settle()
-  await seen.clock.advance(3_000)
+  await seen.clock.advance(20_000)
+  expect(lists.filter(p => p === 'C:/projects').length).toBe(1)
+  copies.now = [{ id: 'first', via: 'compact' }]
+  await seen.clock.advance(60_000)
+  expect((seen.pushes.at(-1) as unknown as Listed).replaced).toEqual({ first: 'now' })
+})
+
+test('only the chat that hosts the editor reads the records of the Claude app', async ($, on) => {
+  const seen = engine(on, { stored: { chats: { first: 5, 'this-session': 5 } } })
+  const { lists } = claudeApp(on, () => ({ local_1: { cliSessionId: 'this-session', priorCliSessionIds: ['first'] } }), { 'this-session': [{ id: 'first', via: 'compact' }] }, true)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await seen.clock.settle()
+  await seen.clock.advance(20_000)
+  expect(seen.spawns).toEqual([])
+  expect(lists.filter(p => p.startsWith('C:/Local'))).toEqual([])
+})
+
+test('a chat that goes back to its first id is no longer noted as replaced', async ($, on) => {
+  const seen = engine(on, { staysUp: true, stored: { 'flow:this-session': ownFlow(), chats: { later: 5, 'this-session': 5 }, replacedChats: { 'this-session': 'later', other: 'other-now' } } })
+  // The first id's transcript names no chat it was copied from.
+  claudeApp(on, () => ({ local_1: { cliSessionId: 'this-session', priorCliSessionIds: ['later'] } }), { 'this-session': [] })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await seen.clock.settle()
+  await seen.clock.advance(6_000)
   expect((seen.pushes.at(-1) as unknown as Listed).replaced).toEqual({ other: 'other-now' })
 })
 

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.1.35] - 2026-12-26
+
+- Fixed: copies of compacted chats stayed in the chat list when the chat was closed or still ran an older version of Agent Flow, because each chat marked only its own old ids. The chat that hosts the editor now marks them for every chat, from the Claude app's records, within a few seconds. One chat running this version is enough: the others can stay closed or on an older one.
+
 ## [0.1.34] - 2026-12-25
 
 - Fixed: a chat could show up several times in the chat list after it was compacted. The Claude desktop app can give a compacted chat a new id, and each one stayed in the list as a chat of its own. The chat is now listed once, under its newest id, and the editor moves to that id if it was showing an older one. A fork is still listed beside the chat it came from. Older copies already in the list go away once their chat is open in the app. `flow_peek` and `af peek` list such a chat once too, and still read an older id when you name it.

@@ -118,12 +118,12 @@ let isPushAgain = false
 // Every session with this mod checks in with the one editor server, hosted by
 // whichever session started it: `link` is that server while it answers.
 const CHECK_IN_MS = 1_500
-// Check-ins that wait for the Claude app to write a chat's new id to its record (about a minute).
-const RETIRE_TRIES = 40
+// How often the session that hosts the editor looks for chats the Claude app gave a new id.
+const OLD_IDS_MS = 5_000
 // Raise it whenever the server or the ops change: a session running newer code
 // takes the editor over from one that runs older code (only the session that
 // edits the mod reloads it; the others keep the code they started with).
-const HOST_VERSION = 32
+const HOST_VERSION = 33
 let isTakingOver = false
 // A claim to start the server holds this long: a server waits 3 s for the port
 // before it takes the next one, and the other sessions must find it after that.
@@ -147,10 +147,12 @@ let lastTyped = { text: '', at: 0 }
 const INSTANCE = Math.random().toString(36).slice(2)
 // When /agent-flow was last typed here: the editor switches its runs to this chat.
 let claimedAt = 0
-// The id whose older ids are noted (or being noted), and the check-ins that tried it for an id.
-let retiredFor = ''
-let retireId = ''
-let retireTries = 0
+// The Claude app's record of each chat, by file: the id the chat has now and the ids it had before.
+const appChats = new Map<string, { stamp: string; id: string; prior: string[] }>()
+// The chats each chat was copied from; undefined when its transcript could not be read.
+const copiedFrom = new Map<string, string[] | undefined>()
+let looks = 0
+let isNoting = false
 // The main agent's model for the run going on here, when the run chose one.
 let runModel = ''
 // And its effort; a main-agent step's own effort wins while that step runs.
@@ -311,7 +313,8 @@ function remember(before: Flow, key: string): void {
 async function inheritFromAncestor($: $, id: string): Promise<void> {
   if (id === '' || isRecord(await $.store.get(`flow:${id}`).catch(() => undefined))) return
   // The nearest copy first.
-  for (const from of (await ancestorsOf($, id)).reverse()) {
+  const path = (await within($, () => $.session.info(), undefined))?.transcriptPath ?? ''
+  for (const from of ((await ancestorsOf($, id, path)) ?? []).reverse()) {
     const flow = await $.store.get(`flow:${from}`).catch(() => undefined)
     if (!isRecord(flow)) continue
     const [chats, shown] = await Promise.all([$.store.get(STORE_CHATS), $.store.get(STORE_VIEWING)].map(p => p.catch(() => undefined)))
@@ -324,13 +327,11 @@ async function inheritFromAncestor($: $, id: string): Promise<void> {
   }
 }
 
-/** The chats this one was copied from, oldest first, from its transcript. */
-async function ancestorsOf($: $, id: string): Promise<string[]> {
+/** The chats a chat was copied from, oldest first, from its transcript; undefined when that can't be read. */
+async function ancestorsOf($: $, id: string, path: string): Promise<string[] | undefined> {
+  const head: unknown = path === '' ? '' : await $.fs.read(path, { offset: 0, length: 262_144 }).catch(() => '')
+  if (typeof head !== 'string' || head === '') return undefined
   const ancestors: string[] = []
-  const path = (await within($, () => $.session.info(), undefined))?.transcriptPath ?? ''
-  if (path === '') return ancestors
-  const head: unknown = await $.fs.read(path, { offset: 0, length: 262_144 }).catch(() => '')
-  if (typeof head !== 'string') return ancestors
   for (const line of head.split('\n')) {
     if (!line.includes('"derived-from"')) continue
     try {
@@ -347,81 +348,76 @@ async function ancestorsOf($: $, id: string): Promise<string[]> {
   return ancestors
 }
 
-/**
- * The ids this same chat had before in the Claude app, which can give a chat a new one when it is
- * compacted: from the app's record of the chat. None outside the app; undefined while the record
- * does not name this id yet.
- */
-async function priorIds($: $, id: string): Promise<string[] | undefined> {
+/** Reads the Claude app's records of its chats that changed since the last look into `appChats`. */
+async function readAppChats($: $): Promise<void> {
   // Literal names: the engine lists the variables a module reads.
-  const vars = await Promise.all(
-    [
-      $.env.get('CLAUDE_CODE_HOST_SESSION_ID'),
-      $.env.get('CLAUDE_CODE_ACCOUNT_UUID'),
-      $.env.get('CLAUDE_CODE_ORGANIZATION_UUID'),
-      $.env.get('LOCALAPPDATA'),
-      $.env.get('APPDATA'),
-      $.env.get('HOME'),
-    ].map(v => v.catch(() => undefined)),
-  )
-  const [host = '', account = '', org = '', local = '', roaming = '', home = ''] = vars.map(v => (v || '').replace(/\\/g, '/'))
-  if (!/^local_[\w-]+$/.test(host) || !/^[\w-]+$/.test(account) || !/^[\w-]+$/.test(org)) return []
-  const roots: string[] = []
-  if (local !== '') for (const e of await $.fs.list(`${local}/Claude-Data`).catch(() => [])) if (e.kind === 'dir') roots.push(`${local}/Claude-Data/${e.name}`)
+  const vars = await Promise.all([$.env.get('LOCALAPPDATA'), $.env.get('APPDATA'), $.env.get('HOME')].map(v => v.catch(() => undefined)))
+  const [local = '', roaming = '', home = ''] = vars.map(v => (v || '').replace(/\\/g, '/'))
+  const list = (dir: string) => $.fs.list(dir).catch(() => [])
+  const foldersIn = async (dir: string) => (await list(dir)).filter(e => e.kind === 'dir').map(e => `${dir}/${e.name}`)
+  const roots = local === '' ? [] : await foldersIn(`${local}/Claude-Data`)
   if (roaming !== '') roots.push(`${roaming}/Claude`)
   if (home !== '') roots.push(`${home}/Library/Application Support/Claude`, `${home}/.config/Claude`)
+  const seen = new Set<string>()
   for (const root of roots) {
-    const text = await $.fs.read(`${root}/claude-code-sessions/${account}/${org}/${host}.json`).catch(() => undefined)
-    if (typeof text !== 'string') continue
-    try {
-      const record: unknown = JSON.parse(text.replace(/^\uFEFF/, ''))
-      if (!isRecord(record) || record.cliSessionId !== id) return undefined
-      return Array.isArray(record.priorCliSessionIds) ? record.priorCliSessionIds.filter((p): p is string => typeof p === 'string' && p !== id) : []
-    } catch {
-      // The app is writing it.
-      return undefined
+    for (const account of await foldersIn(`${root}/claude-code-sessions`)) {
+      for (const org of await foldersIn(account)) {
+        for (const f of await list(org)) {
+          if (f.kind !== 'file' || !/^local_[\w-]+\.json$/.test(f.name)) continue
+          const path = `${org}/${f.name}`
+          const stamp = `${f.size}:${f.mtimeMs}`
+          seen.add(path)
+          if (appChats.get(path)?.stamp === stamp) continue
+          try {
+            const record: unknown = JSON.parse(String(await $.fs.read(path)).replace(/^\uFEFF/, ''))
+            if (!isRecord(record)) continue
+            const prior = Array.isArray(record.priorCliSessionIds) ? record.priorCliSessionIds : []
+            appChats.set(path, { stamp, id: str(record.cliSessionId, 100), prior: prior.filter((p): p is string => typeof p === 'string') })
+          } catch {
+            // The app is writing it: the next look reads it.
+          }
+        }
+      }
     }
   }
-  return []
+  for (const path of appChats.keys()) if (!seen.has(path)) appChats.delete(path)
 }
 
 /**
- * Notes which older ids are this same chat, so the chat list shows it once. An id counts when the
- * app says the chat had it and the transcript says it was copied from it: a fork keeps its parent
- * listed, and a cleared chat keeps the workflow it had before.
+ * Notes the older ids of every chat in the list, so the list shows each chat once: the Claude app
+ * can give a chat a new id when it is compacted. The session that hosts the editor does it for all
+ * of them, as the others may be closed or still run older code. An id counts when the app says the
+ * chat had it and the transcript says it was copied from it: a fork keeps its parent listed, and a
+ * cleared chat keeps the workflow it had before.
  */
-async function retireOldIds($: $): Promise<void> {
-  const id = sessionId
-  if (id === '' || claimedAt <= 0 || retiredFor === id) return
-  if (retireId !== id) {
-    retireId = id
-    retireTries = 0
+async function noteOldIds($: $): Promise<void> {
+  if (editor === undefined || isNoting) return
+  isNoting = true
+  try {
+    await readAppChats($)
+    const [chats, saved] = await Promise.all([$.store.get(STORE_CHATS), $.store.get(STORE_SAVED_CHATS)])
+    const listed = new Set([chats, saved].flatMap(s => (isRecord(s) ? Object.keys(s) : [])))
+    const current = new Set([...appChats.values()].map(c => c.id))
+    const old: Record<string, string> = {}
+    looks += 1
+    for (const { id, prior } of appChats.values()) {
+      if (prior.length === 0 || !listed.has(id)) continue
+      // Every project folder is searched for a transcript: one that was not found, once a minute.
+      if (!copiedFrom.has(id) || (copiedFrom.get(id) === undefined && looks % 12 === 0)) {
+        copiedFrom.set(id, await ancestorsOf($, id, await transcriptOf($, id)))
+      }
+      for (const p of prior) if (copiedFrom.get(id)?.includes(p)) old[p] = id
+    }
+    const held = await $.store.get(STORE_REPLACED, { isVersioned: true })
+    const now = isRecord(held.value) ? held.value : {}
+    // A chat that went back to an id it had before is on that id again.
+    const next = Object.fromEntries(Object.entries({ ...now, ...old }).filter(([o]) => !current.has(o)))
+    if (Object.keys(next).length === Object.keys(now).length && Object.entries(next).every(([o, id]) => now[o] === id)) return
+    // Only onto what was read: when another session wrote meanwhile, the next look tries again.
+    if ((await $.store.set(STORE_REPLACED, next, { ifVersion: held.version })).isSet) void pushState($)
+  } finally {
+    isNoting = false
   }
-  retiredFor = id
-  const isNoted = await noteOldIds($, id).catch(() => false)
-  retireTries += 1
-  // Not known yet, or the store was busy: a later check-in tries again.
-  if (!isNoted && retireTries < RETIRE_TRIES && retiredFor === id) retiredFor = ''
-}
-
-/** One try at it; false when something it needs could not be read or written yet. */
-async function noteOldIds($: $, id: string): Promise<boolean> {
-  const prior = await priorIds($, id)
-  if (prior === undefined) return false
-  const copied = prior.length === 0 ? [] : await ancestorsOf($, id)
-  const old = prior.filter(p => copied.includes(p))
-  // Chats that start together write this too: only onto what was read.
-  const held = await $.store.get(STORE_REPLACED, { isVersioned: true })
-  const now = isRecord(held.value) ? held.value : {}
-  // The app names older ids but the transcript no copies: it was cleared, or could not be read.
-  const isDone = prior.length === 0 || copied.length > 0
-  if (!(id in now) && old.every(o => now[o] === id)) return isDone
-  // A chat that went back to an id it had before is on that id again.
-  const next: Record<string, unknown> = { ...now, ...Object.fromEntries(old.map(o => [o, id])) }
-  delete next[id]
-  if (!(await $.store.set(STORE_REPLACED, next, { ifVersion: held.version })).isSet) return false
-  void pushState($)
-  return isDone
 }
 
 /** A chat's workflow: its own steps with the shared squads; a chat that has none starts on an empty canvas. */
@@ -1261,7 +1257,6 @@ async function checkIn($: $): Promise<boolean> {
         await $.store.set(STORE_SAVED_CHATS, nextSaved).catch(() => undefined)
       }
     }
-    void retireOldIds($).catch(() => undefined)
     lastHello = { id: sessionId, label, model, cwd, active: lastTyped.at, claimed: claimedAt, client: sessionClient, isCli: sessionIsCli }
     const answer = await post($, to, '/api/hello', lastHello)
     // Another session hosts the editor with older code: take it over, so the editor
@@ -2017,6 +2012,7 @@ async function ensureStarted($: $): Promise<void> {
   $.clock.every(TITLE_EVERY_MS, () => void readTitle($))
   $.clock.every(CHECK_IN_MS, () => void keepHost($))
   $.clock.every(HEARTBEAT_MS, () => void pushState($))
+  $.clock.every(OLD_IDS_MS, () => void noteOldIds($).catch(() => undefined))
   $.clock.every(CONVO_EVERY_MS, () => void refreshConvo($))
 }
 
