@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { handleDictate } from './dictation.mjs'
+import { readStoreFile, writeStoreFile } from '../hooks/store-file.mjs'
 
 const { detectLocalAgents, discoverLocalModels, runLocalAgent } = await import('../cli/run-local.mjs')
 const { itemsFrom, slim, splitBack } = await import('../hooks/transcript.ts')
@@ -69,16 +70,10 @@ function resolveStoreFile() {
 const STORE_FILE = resolveStoreFile()
 
 function readStore() {
-  try {
-    return JSON.parse(readFileSync(STORE_FILE, 'utf8'))
-  } catch {
-    return {}
-  }
+  return readStoreFile(STORE_FILE)
 }
 
 function writeStore(store) {
-  mkdirSync(dirname(STORE_FILE), { recursive: true })
-
   // Debug (AGY_DEBUG_STORE=1): which write turns "On send" off, and for which chat.
   if (process.env.AGY_DEBUG_STORE === '1') {
     try {
@@ -89,7 +84,7 @@ function writeStore(store) {
       }
     } catch { }
   }
-  writeFileSync(STORE_FILE, JSON.stringify(store, null, 2), 'utf8')
+  writeStoreFile(STORE_FILE, store)
 }
 
 function discoverSkills() {
@@ -875,7 +870,15 @@ if (await isAlive(PORT)) {
 }
 
 const server = createServer((req, res) => {
-  const u = new URL(req.url || '/', `http://127.0.0.1:${PORT}`)
+  let u
+  try {
+    u = new URL(req.url || '/', `http://127.0.0.1:${PORT}`)
+  } catch {
+    // `//` is not a URL; thrown here it would end the server, for any page that asks for it.
+    res.writeHead(400)
+    res.end('Bad request')
+    return
+  }
   const host = req.headers.host || ''
   if (host && !/^127\.0\.0\.1(:\d+)?$|^localhost(:\d+)?$/i.test(host)) {
     res.writeHead(403)

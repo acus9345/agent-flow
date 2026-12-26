@@ -719,4 +719,107 @@ const { everyPromptContext, runPrompt, squadAgentPrompt, workflowText } = prompt
   console.log('PASS 21: a compacted chat is listed once')
 }
 
+// 22. The store file is replaced in one step, and setup leaves configs it cannot read alone
+{
+  const { readStoreFile, writeStoreFile } = await import(pathToFileURL(path.join(ROOT, 'hooks', 'store-file.mjs')).href)
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'af-store-'))
+  try {
+    const file = path.join(home, 'store', 'store.json')
+    assert.deepEqual(readStoreFile(file), {}, 'no store yet')
+    const store = { 'editor-token': 't'.repeat(48), 'flow:a': { nodes: Array.from({ length: 4000 }, (_, i) => ({ id: `n${i}`, prompt: 'p'.repeat(200) })) } }
+    writeStoreFile(file, store)
+    // Another process writes over and over; every read must see a whole store.
+    const { spawn } = await import('node:child_process')
+    const writer = spawn(process.execPath, ['--input-type=module', '-e', `
+      const { readStoreFile, writeStoreFile } = await import(process.argv[1])
+      const store = readStoreFile(process.argv[2])
+      for (const end = Date.now() + 1500; Date.now() < end;) writeStoreFile(process.argv[2], store)
+    `, pathToFileURL(path.join(ROOT, 'hooks', 'store-file.mjs')).href, file], { stdio: ['ignore', 'ignore', 'inherit'], windowsHide: true })
+    const gone = new Promise(resolve => writer.on('exit', resolve))
+    let reads = 0
+    while (writer.exitCode === null) {
+      for (let i = 0; i < 20; i += 1, reads += 1) assert.equal(JSON.parse(fs.readFileSync(file, 'utf8'))['flow:a'].nodes.length, 4000, 'a whole store')
+      await new Promise(resolve => setTimeout(resolve, 1))
+    }
+    assert.equal(await gone, 0, 'the writer never failed')
+    assert.ok(reads > 100, `only ${reads} reads`)
+    assert.deepEqual(fs.readdirSync(path.dirname(file)), ['store.json'], 'no temporary file is left')
+
+    const cut = JSON.stringify(store).slice(0, -5)
+    fs.writeFileSync(file, cut)
+    assert.deepEqual(readStoreFile(file), {})
+    writeStoreFile(file, { viewing: 'x' })
+    assert.equal(fs.readFileSync(`${file}.unreadable`, 'utf8'), cut, 'what could not be read is kept')
+
+    const oc = path.join(home, '.config', 'opencode', 'opencode.json')
+    const cursor = path.join(home, '.cursor', 'mcp.json')
+    const jsonc = '{\n  // my model\n  "model": "x/y"\n}\n'
+    fs.mkdirSync(path.dirname(oc), { recursive: true })
+    fs.mkdirSync(path.dirname(cursor))
+    fs.writeFileSync(oc, jsonc)
+    fs.writeFileSync(cursor, '\uFEFF{"mcpServers":{"mine":{"command":"x"}}}')
+    const out = execFileSync(process.execPath, [path.join(ROOT, 'cli', 'setup.mjs')], { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8' })
+    assert.equal(fs.readFileSync(oc, 'utf8'), jsonc, 'a config with comments is left alone')
+    assert.match(out, /OpenCode: skipped MCP, .*opencode\.json is not plain JSON/)
+    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(cursor, 'utf8')).mcpServers), ['mine', 'agent-flow'], 'a BOM does not lose the rest')
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+  console.log('PASS 22: the store and other tools\' configs survive')
+}
+
+// 23. The standalone server answers a request that is not a URL
+{
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'af-badurl-'))
+  const mod = path.join(home, 'mod')
+  for (const d of ['cli', 'hooks', 'server', 'guard']) fs.cpSync(path.join(ROOT, d), path.join(mod, d), { recursive: true })
+  fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(mod, 'package.json'))
+  const { spawn } = await import('node:child_process')
+  const net = await import('node:net')
+  const port = await new Promise(resolve => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const { port: p } = s.address(); s.close(() => resolve(p)) }) })
+  const server = spawn(process.execPath, [path.join(mod, 'server', 'standalone.mjs')], { env: { ...isolatedEnv(home), AGENT_FLOW_PORT: String(port), AGY_DISABLE_BRIDGE: '1' }, stdio: 'ignore', windowsHide: true })
+  const status = p => fetch(`http://127.0.0.1:${port}${p}`).then(r => r.status, () => 0)
+  try {
+    for (let i = 0; i < 150 && (await status('/api/health')) !== 200; i += 1) await new Promise(r => setTimeout(r, 100))
+    assert.equal(await status('//'), 400)
+    assert.equal(await status('/api/health'), 200, 'the server is still there')
+  } finally {
+    const gone = new Promise(resolve => server.on('exit', resolve))
+    if (server.exitCode === null) { server.kill(); await gone }
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+  console.log('PASS 23: the standalone server survives a request for //')
+}
+
+// 24. A prompt reaches an agent installed as a .cmd shim whole (Windows)
+if (process.platform === 'win32') {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'af shims '))
+  try {
+    fs.writeFileSync(path.join(home, 'echo.js'), "let s = ''\nprocess.stdin.on('data', d => (s += d)).on('end', () => console.log(JSON.stringify([...process.argv.slice(2), s])))\n")
+    const npm = '@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\nSET "_prog=node"\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\echo.js" %*\r\n'
+    for (const name of ['dsh', 'codex', 'claude']) fs.writeFileSync(path.join(home, `${name}.cmd`), npm)
+    // Not a form throughShim knows, so it goes through cmd.exe.
+    fs.writeFileSync(path.join(home, 'cursor-agent.cmd'), '@ECHO off\r\nSET T=%~dp0echo.js\r\nnode "%T%" %*\r\n')
+    const code = `
+      const { runLocalAgent } = await import(process.argv[1])
+      const out = {}
+      for (const runner of ['dsh', 'codex', 'claude', 'cursor']) out[runner] = await runLocalAgent({ runner, prompt: process.argv[2], claudeMemory: false, timeoutMs: 20000 })
+      out.long = await runLocalAgent({ runner: 'dsh', prompt: 'x'.repeat(40000), claudeMemory: false })
+      console.log(JSON.stringify(out))
+    `
+    const prompt = 'First "quoted" & more\n100% <b> | x^y\n%PATH%'
+    const env = { ...process.env, HOME: home, USERPROFILE: home }
+    const pathKey = Object.keys(env).find(k => k.toUpperCase() === 'PATH') || 'PATH'
+    env[pathKey] = [home, path.dirname(process.execPath), path.join(process.env.SystemRoot, 'System32')].join(path.delimiter)
+    const out = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', code, pathToFileURL(path.join(ROOT, 'cli', 'run-local.mjs')).href, prompt], { env, encoding: 'utf8' }))
+    for (const runner of ['dsh', 'codex', 'claude']) assert.ok(out[runner].ok && JSON.parse(out[runner].stdout).includes(prompt), `${runner}: ${JSON.stringify(out[runner])}`)
+    assert.ok(out.cursor.ok && JSON.parse(out.cursor.stdout).includes(prompt.replaceAll('\n', ' ')), `cursor: ${JSON.stringify(out.cursor)}`)
+    assert.equal(out.long.ok, false)
+    assert.match(out.long.stderr, /too long for a Windows command line/)
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+  console.log('PASS 24: prompts reach agents installed as .cmd shims')
+}
+
 console.log('\nALL COLLABORATION TESTS PASSED')

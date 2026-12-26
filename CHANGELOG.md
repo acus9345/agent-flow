@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- Fixed: on Windows, dsh and Cursor steps got only the first line of their prompt, and Codex, OpenCode and Claude installed with npm did not start at all (`spawn EINVAL`). All of them are `.cmd` files there. The program inside is now started directly.
+- Fixed: a prompt too long for a Windows command line ended the standalone server. The step now fails and says why.
+- Fixed: the store file is replaced in one step. Before, a server, an MCP server and the Antigravity hook could read it half written, take it for empty and save that over every workflow. A store that can't be read is kept as `<file>.unreadable`.
+- Fixed: a request for `//` ended the standalone server.
+- Fixed: `cli/setup.mjs` replaced a config file with comments in it, such as `opencode.json`, by one that only held Agent Flow. It now leaves the file alone and prints what to add.
+
 ## [0.1.35] - 2026-12-26
 
 - Fixed: copies of compacted chats stayed in the chat list when the chat was closed or still ran an older version of Agent Flow, because each chat marked only its own old ids. The chat that hosts the editor now marks them for every chat, from the Claude app's records, within a few seconds. One chat running this version is enough: the others can stay closed or on an older one.

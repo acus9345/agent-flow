@@ -14,7 +14,7 @@
 //    Antigravity conversation via PreInvocation (injectSteps) and Stop (continue).
 //
 // Always fast (short HTTP timeouts) and fail-open (prints {} and exits 0 on errors).
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -28,6 +28,7 @@ const HOME = homedir()
 const STATE_FILE = join(tmpdir(), 'agent-flow-agy-hook-state.json')
 
 const { joinShared, normalizeFlow } = await import('./flow.ts')
+const { readStoreFile, writeStoreFile } = await import('./store-file.mjs')
 const { everyPromptContext, runPrompt, workflowText } = await import('./prompts.ts')
 
 function emit(obj) {
@@ -71,10 +72,7 @@ function readJson(path, fallback = {}) {
 }
 
 function writeJson(path, obj) {
-  try {
-    mkdirSync(dirname(path), { recursive: true })
-    writeFileSync(path, JSON.stringify(obj, null, 2), 'utf8')
-  } catch {}
+  try { writeStoreFile(path, obj) } catch {}
 }
 
 function getLiveConfig(store) {
@@ -276,7 +274,7 @@ async function main() {
   const slashArgs = isSlashCmd ? userText.replace(/^\/agent-flow\s*/i, '').trim() : ''
 
   const storePath = findStorePath()
-  const store = readJson(storePath, {})
+  const store = readStoreFile(storePath)
   if (!store.agySessions || typeof store.agySessions !== 'object') store.agySessions = {}
   if (!store.transcripts || typeof store.transcripts !== 'object') store.transcripts = {}
   if (!store.chats || typeof store.chats !== 'object') store.chats = {}

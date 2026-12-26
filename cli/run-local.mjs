@@ -440,9 +440,6 @@ export function buildInvocation(info, { prompt, model, effort, readOnly, convers
     }
     case 'dsh': {
       const args = ['--profile', 'headless', prompt]
-      if (IS_WIN && /\.cmd$/i.test(info.path)) {
-        return { command: 'cmd.exe', args: ['/c', info.path, ...args], stdin: '' }
-      }
       return { command: info.path, args, stdin: '' }
     }
     case 'cursor': {
@@ -451,9 +448,6 @@ export function buildInvocation(info, { prompt, model, effort, readOnly, convers
       }
       const args = ['-p', prompt, '--output-format', 'text']
       if (extModel) args.push('--model', extModel)
-      if (IS_WIN && /\.cmd$/i.test(info.path)) {
-        return { command: 'cmd.exe', args: ['/c', info.path, ...args], stdin: '' }
-      }
       return { command: info.path, args, stdin: '' }
     }
     case 'zcode': {
@@ -463,6 +457,34 @@ export function buildInvocation(info, { prompt, model, effort, readOnly, convers
     default:
       throw new Error(`Unsupported local agent runner "${info.id}".`)
   }
+}
+
+const cmdEscape = s => s.replace(/[()\][%!^"`<>&|;, *?]/g, '^$&')
+
+/** One argument for a .cmd run by cmd.exe, which reads it twice: on its own line and in the shim's %*. */
+function cmdArg(arg) {
+  return cmdEscape(cmdEscape(`"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, '$1$1')}"`))
+}
+
+/**
+ * How to start a Windows .cmd shim, which is what npm installs. Node refuses to spawn one, and
+ * cmd.exe drops everything after the first line of a prompt, so the program inside it is started
+ * instead. A shim that is not understood goes through cmd.exe with the prompt on one line.
+ */
+function throughShim(inv) {
+  if (!IS_WIN || !/\.(?:cmd|bat)$/i.test(inv.command)) return inv
+  const dir = dirname(inv.command)
+  let text = ''
+  try { text = readFileSync(inv.command, 'utf8') } catch {}
+  const script = (/_prog=node"/i.test(text) && /"%_prog%"\s+"%dp0%\\([^"%]+)"\s+%\*/i.exec(text)?.[1]) || /"%(?:~dp0|dp0%)\\?([^"%]+\.[cm]?js)"\s+%\*/i.exec(text)?.[1]
+  if (script && existsSync(join(dir, script))) {
+    const node = join(dir, 'node.exe')
+    return { ...inv, command: existsSync(node) ? node : process.execPath, args: [join(dir, script), ...inv.args] }
+  }
+  const exe = /"%(?:~dp0|dp0%)\\?([^"%]+\.exe)"\s+%\*/i.exec(text)?.[1]
+  if (exe && existsSync(join(dir, exe))) return { ...inv, command: join(dir, exe) }
+  const line = [cmdEscape(inv.command), ...inv.args.map(a => cmdArg(a.replace(/\s*[\r\n]+\s*/g, ' ')))].join(' ')
+  return { ...inv, command: 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], verbatim: true }
 }
 
 const CLAUDE_MEMORY_MAX_LINES = 200
@@ -554,7 +576,7 @@ export async function runLocalAgent({ runner = 'claude', prompt = '', system = '
   const execOnce = convId => {
     let inv
     try {
-      inv = buildInvocation(info, { prompt: fullPrompt, model, effort, readOnly, conversationId: convId, timeoutMs })
+      inv = throughShim(buildInvocation(info, { prompt: fullPrompt, model, effort, readOnly, conversationId: convId, timeoutMs }))
     } catch (err) {
       return Promise.resolve({ ok: false, code: 1, stdout: '', stderr: err instanceof Error ? err.message : String(err) })
     }
@@ -563,13 +585,21 @@ export async function runLocalAgent({ runner = 'claude', prompt = '', system = '
       // nested session and refuse: it runs with the session's markers taken out.
       const env = { ...process.env }
       if (info.id === 'claude') for (const k of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS']) delete env[k]
-      const child = spawn(inv.command, inv.args, {
-        cwd,
-        env,
-        detached: !IS_WIN,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true,
-      })
+      let child
+      try {
+        child = spawn(inv.command, inv.args, {
+          cwd,
+          env,
+          detached: !IS_WIN,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          windowsHide: true,
+          windowsVerbatimArguments: inv.verbatim === true,
+        })
+      } catch (err) {
+        const why = err?.code === 'ENAMETOOLONG' ? `The prompt is too long for a Windows command line (${fullPrompt.length} characters, the limit is about 32,000).` : err instanceof Error ? err.message : String(err)
+        resolve({ ok: false, code: 1, stdout: '', stderr: why })
+        return
+      }
       let stdout = ''
       let stderr = ''
       let done = false

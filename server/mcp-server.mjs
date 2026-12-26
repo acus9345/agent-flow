@@ -4,7 +4,7 @@
 // Auto-connects to Claude Code's live server on 127.0.0.1:4747 if running, or
 // launches server/standalone.mjs automatically so Agent Flow works even without
 // Claude Code open.
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -79,8 +79,7 @@ function saveMcpSession(sess) {
     }
     if (!store.chats || typeof store.chats !== 'object') store.chats = {}
     if (!store.chats[sess.id]) store.chats[sess.id] = sess.claimed
-    mkdirSync(dirname(p), { recursive: true })
-    writeFileSync(p, JSON.stringify(store, null, 2), 'utf8')
+    writeStoreFile(p, store)
   } catch {}
 }
 
@@ -285,9 +284,7 @@ function findStorePath() {
 }
 
 function readStore() {
-  const p = findStorePath()
-  if (!existsSync(p)) return {}
-  try { return JSON.parse(readFileSync(p, 'utf8')) } catch { return {} }
+  return readStoreFile(findStorePath())
 }
 
 function getLiveConfig() {

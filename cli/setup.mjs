@@ -32,13 +32,24 @@ function installSkill(dir, label) {
   return `${label}: skill -> ${join(targetDir, 'SKILL.md')}`
 }
 
+/** A config file as an object, or null when it is not plain JSON (comments, say): writing it back would drop the rest. */
+function readConfig(file) {
+  if (!existsSync(file)) return {}
+  const text = readFileSync(file, 'utf8').replace(/^\uFEFF/, '')
+  if (!text.trim()) return {}
+  try {
+    const data = JSON.parse(text)
+    return data && typeof data === 'object' && !Array.isArray(data) ? data : null
+  } catch {
+    return null
+  }
+}
+
 function upsertJsonMcp(file, keyPath, entry, label) {
   mkdirSync(dirname(file), { recursive: true })
-  let data = {}
-  if (existsSync(file)) {
-    backupOnce(file)
-    try { data = JSON.parse(readFileSync(file, 'utf8')) } catch { data = {} }
-  }
+  const data = readConfig(file)
+  if (!data) return `${label}: skipped MCP, ${file} is not plain JSON. Add this under "${keyPath}" yourself: "agent-flow": ${JSON.stringify(entry)}`
+  backupOnce(file)
   if (!data[keyPath] || typeof data[keyPath] !== 'object') data[keyPath] = {}
   data[keyPath]['agent-flow'] = entry
   writeFileSync(file, JSON.stringify(data, null, 2) + '\n', 'utf8')
@@ -65,12 +76,10 @@ function upsertCodexToml(file) {
 
 function upsertAntigravityHooks(file) {
   mkdirSync(dirname(file), { recursive: true })
-  let data = {}
-  if (existsSync(file)) {
-    backupOnce(file)
-    try { data = JSON.parse(readFileSync(file, 'utf8')) } catch { data = {} }
-  }
   const handler = { type: 'command', command: `node "${AGY_HOOK_POSIX}"`, timeout: 10 }
+  const data = readConfig(file)
+  if (!data) return `Antigravity: skipped hooks, ${file} is not plain JSON. Add "agent-flow" with SessionStart, PreInvocation and Stop set to [${JSON.stringify(handler)}] yourself`
+  backupOnce(file)
   data['agent-flow'] = {
     SessionStart: [handler],
     PreInvocation: [handler],
