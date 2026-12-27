@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.1.36] - 2026-12-27
 
 - Fixed: on Windows, dsh and Cursor steps got only the first line of their prompt, and Codex, OpenCode and Claude installed with npm did not start at all (`spawn EINVAL`). All of them are `.cmd` files there. The program inside is now started directly.
 - Fixed: a prompt too long for a Windows command line ended the standalone server. The step now fails and says why.
